@@ -7,14 +7,15 @@
 	"repositoryUrl": "https://nutstone.github.io/grayjay-manhuafast-plugin/",
 	"scriptUrl": "./ManhuaFastScript.js",
 	"version": 8,
-
 	"iconUrl": "./d7dfe5ef-4332-4ffa-b890-1b703d22ca0d.png",
 	"id": "cd1dff4b-89d3-4326-8c8c-930da64cec5c",
-
 	"scriptSignature": "",
 	"scriptPublicKey": "",
-	"packages": ["Http", "DOMParser", "Utilities"],
-
+	"packages": [
+		"Http",
+		"DOMParser",
+		"Utilities"
+	],
 	"allowEval": false,
 	"allowUrls": [
 		"manhuafast.com",
@@ -26,7 +27,6 @@
 		"manhuaplus.com",
 		"www.manhuaplus.com"
 	],
-
 	"settings": [
 		{
 			"variable": "provider",
@@ -34,7 +34,17 @@
 			"description": "Site to load from. Subscriptions follow this choice: each manga is looked up on the selected site (same name first, then search) and falls back to its original site if it isn't there.",
 			"type": "Dropdown",
 			"default": "2",
-			"options": ["ManhuaFast", "ManhuaUS", "ManhuaPlus"]
+			"options": [
+				"ManhuaFast",
+				"ManhuaUS",
+				"ManhuaPlus"
+			]
 		}
-	]
+	],
+	"captcha": {
+		"userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36",
+		"cookiesToFind": [
+			"cf_clearance"
+		]
+	}
 }

@@ -27,6 +27,8 @@ const DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, l
 
 // ---------- minimal Grayjay runtime ----------
 
+const sentUserAgents = new Set();
+
 function syncRequest(method, url, body, headers) {
   const args = ["-s", "-L", "--max-time", "30", "-X", method, "-w", "\n__STATUS__%{http_code}", "-o", "-"];
   const h = Object.assign({ "User-Agent": DEFAULT_UA }, headers || {});
@@ -45,6 +47,13 @@ function syncRequest(method, url, body, headers) {
 }
 
 function makeRuntime(logs) {
+  // Same shape as Grayjay's source.js
+  class CaptchaRequiredException extends Error {
+    constructor(url, body) {
+      super(JSON.stringify({ plugin_type: "CaptchaRequiredException", url, body }));
+      this.plugin_type = "CaptchaRequiredException"; this.url = url; this.body = body;
+    }
+  }
   class ScriptException extends Error { constructor(m) { super(m); this.plugin_type = "ScriptException"; } }
   class PlatformID { constructor(platform, value, pluginId, claimType) { Object.assign(this, { platform, value, pluginId, claimType }); } }
   class PlatformAuthorLink { constructor(id, name, url, thumbnail, subscribers, membershipUrl) { Object.assign(this, { id, name, url, thumbnail, subscribers, membershipUrl }); } }
@@ -57,14 +66,14 @@ function makeRuntime(logs) {
   const ctx = {
     source: {},
     http: {
-      GET: (url, headers) => syncRequest("GET", url, null, headers),
-      POST: (url, body, headers) => syncRequest("POST", url, body, headers),
+      GET: (url, headers) => { sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("GET", url, null, headers); },
+      POST: (url, body, headers) => { sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("POST", url, body, headers); },
     },
     domParser: { parseFromString: (html) => parser.parseFromString(html, "text/html") },
     log: (m) => logs.push(String(m)),
     console: { log: (m) => logs.push(String(m)) },
     Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" }, Text: { HTML: 1 } },
-    ScriptException, PlatformID, PlatformAuthorLink, PlatformPost, PlatformPostDetails,
+    ScriptException, CaptchaRequiredException, PlatformID, PlatformAuthorLink, PlatformPost, PlatformPostDetails,
     PlatformChannel, ContentPager, ChannelPager,
   };
   vm.createContext(ctx);
@@ -90,10 +99,23 @@ function runProvider(name, index) {
 
   // Reachability first, so a blocked site isn't reported as a parsing bug.
   const base = vm.runInContext("PROVIDERS[" + index + "].baseUrl", rt);
-  const probe = syncRequest("GET", base + "/", null, {});
+  const probe = syncRequest("GET", base + "/", null, { "User-Agent": CONFIG.captcha.userAgent });
   if (/Just a moment|challenge-platform/.test(probe.body) && (probe.code === 403 || probe.code === 503)) {
     console.log("    BLOCKED " + base + " answers HTTP " + probe.code + " with a Cloudflare challenge from this network");
-    return "blocked";
+    // The plugin must hand this to Grayjay's captcha flow, not fail with a generic error.
+    const expectCaptcha = (label, fn) => {
+      try { fn(); check(false, label + " should have requested a captcha"); }
+      catch (e) {
+        check(e.plugin_type === "CaptchaRequiredException" && e.url && e.url.indexOf(base + "/") === 0,
+          label + " -> CaptchaRequiredException(" + (e.url || e.message) + ")");
+      }
+    };
+    expectCaptcha("getHome", () => src.getHome(null));
+    expectCaptcha("searchChannels", () => src.searchChannels("martial peak", null));
+    expectCaptcha("old ManhuaFast subscription", () =>
+      src.getChannelContents("https://manhuafast.com/manga/martial-peak/", "MIXED", "CHRONOLOGICAL", [], null));
+    check(!/"manhuaus\|martial-peak":""/.test(src.saveState()) && JSON.parse(src.saveState()).migrations, "a captcha is not remembered as 'manga not found'");
+    return "blocked (captcha flow verified)";
   }
   if (probe.code !== 200) {
     console.log("    DOWN " + base + " answers HTTP " + probe.code);
@@ -169,9 +191,13 @@ names.forEach((n, i) => {
   summary[n] = runProvider(n, i);
 });
 
+console.log("\n=== User-Agent ===");
+check(sentUserAgents.size === 1 && sentUserAgents.has(CONFIG.captcha.userAgent),
+  "every plugin request sent the captcha User-Agent (" + [...sentUserAgents].join(" | ") + ")");
+
 console.log("\n=== summary ===");
 for (const n of Object.keys(summary)) console.log("  " + n + ": " + summary[n]);
-const tested = Object.values(summary).filter((s) => s === "tested").length;
+const tested = Object.values(summary).filter((s) => s !== "down").length;
 if (tested === 0) { console.log("No provider was reachable from this network — nothing tested."); process.exit(2); }
 console.log(failures === 0 ? "ALL CHECKS PASSED" : failures + " CHECK(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);

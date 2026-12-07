@@ -36,7 +36,7 @@ const PROVIDERS = [
   },
 ];
 
-const DEFAULT_PROVIDER_INDEX = 2; // ManhuaPlus: ManhuaFast is down, ManhuaUS sits behind a Cloudflare challenge
+const DEFAULT_PROVIDER_INDEX = 2; // ManhuaPlus: works without a Cloudflare check
 
 // Pages tried (in order) for the home feed. The front page is what the
 // plugin has always used; the archive page is the same .page-item-detail
@@ -50,6 +50,12 @@ function hostPattern() {
   });
   return "(?:" + hosts.join("|") + ")";
 }
+
+// Cloudflare binds its clearance cookie (cf_clearance) to the User-Agent that
+// solved the challenge. Grayjay's captcha browser uses the "captcha.userAgent"
+// from ManhuaFastConfig.json, so every plugin request must send the SAME value.
+// Keep the two in sync.
+const USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
 const REGEX_CHANNEL_URL = new RegExp("^https?:\\/\\/" + hostPattern() + "\\/manga\\/([^\\/?#]+)\\/?$");
 const REGEX_HUMAN_AGO = /([0-9]+) (second|seconds|min|mins|hour|hours|day|days|week|weeks|month|months|year|years) ago/;
@@ -119,9 +125,24 @@ function isUsableResponse(response) {
   return true;
 }
 
+// Ask Grayjay to show its captcha browser so the user can pass the Cloudflare
+// check once; Grayjay then attaches the resulting cf_clearance cookie to our
+// requests. Falls back to a plain error on runtimes without captcha support.
+function captchaRequired(method, url) {
+  var pageUrl = method === "GET" ? url : originOf(url) + "/";
+  log("Cloudflare challenge on " + url + " — requesting captcha for " + pageUrl);
+  if (typeof CaptchaRequiredException !== "undefined") throw new CaptchaRequiredException(pageUrl);
+  throw new ScriptException("[" + PLATFORM + "] " + pageUrl + " is protected by a Cloudflare challenge");
+}
+
+function isCaptchaError(e) {
+  return !!e && (e.plugin_type === "CaptchaRequiredException" ||
+    (typeof CaptchaRequiredException !== "undefined" && e instanceof CaptchaRequiredException));
+}
+
 function describeFailure(response) {
   if (!response) return "no response";
-  if (isCloudflareChallenge(response)) return "HTTP " + response.code + " (blocked by a Cloudflare challenge — choose another Provider in the plugin settings)";
+  if (isCloudflareChallenge(response)) return "HTTP " + response.code + " (Cloudflare challenge)";
   return "HTTP " + response.code;
 }
 
@@ -132,7 +153,7 @@ function doRequest(method, url, postBody, headers) {
 
 // One request with primary -> fallback domain retry (ManhuaFast .com -> .net).
 function request(method, url, postBody, extraHeaders) {
-  var headers = Object.assign({}, extraHeaders || {});
+  var headers = Object.assign({ "User-Agent": USER_AGENT }, extraHeaders || {});
   headers["Referer"] = originOf(url) + "/";
 
   log("HTTP " + method + " -> " + url);
@@ -152,6 +173,7 @@ function request(method, url, postBody, extraHeaders) {
 
   var fallbackUrl = getFallbackUrl(url);
   if (!fallbackUrl) {
+    if (isCloudflareChallenge(response)) captchaRequired(method, url);
     throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for " + url + " — " +
       (response ? describeFailure(response) : (error ? errMsg(error) : "no response")));
   }
@@ -168,6 +190,8 @@ function request(method, url, postBody, extraHeaders) {
   }
 
   if (isUsableResponse(fallbackResponse)) return fallbackResponse;
+
+  if (isCloudflareChallenge(response) || isCloudflareChallenge(fallbackResponse)) captchaRequired(method, url);
 
   throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for both " + url + " and " + fallbackUrl + " — " + describeFailure(fallbackResponse));
 }
@@ -387,6 +411,7 @@ function resolveMangaOnProvider(provider, slug, pageCache) {
       return directUrl;
     }
   } catch (e) {
+    if (isCaptchaError(e)) throw e;
     log("resolve: " + slug + " not on " + provider.name + " under the same slug (" + errMsg(e) + ")");
   }
 
@@ -415,6 +440,7 @@ function resolveMangaOnProvider(provider, slug, pageCache) {
       return provider.baseUrl + "/manga/" + best + "/";
     }
   } catch (e) {
+    if (isCaptchaError(e)) throw e;
     log("resolve: search for " + slug + " on " + provider.name + " failed (" + errMsg(e) + ")");
   }
 
@@ -437,6 +463,7 @@ function fetchMangaPage(url) {
         try {
           return { url: resolved, response: requestGET(resolved) };
         } catch (e) {
+          if (isCaptchaError(e)) throw e;
           log("fetchMangaPage: " + resolved + " failed (" + errMsg(e) + "), trying original " + url);
         }
       }
@@ -508,6 +535,7 @@ source.getHome = function (continuationToken) {
       if (posts.length > 0) return new ContentPager(posts, false, { continuationToken: continuationToken });
       lastError = new ScriptException("[" + PLATFORM + "] no chapters found on " + homeUrl);
     } catch (e) {
+      if (isCaptchaError(e)) throw e;
       log("getHome " + homeUrl + " failed: " + errMsg(e));
       lastError = e;
     }
@@ -663,6 +691,7 @@ function loadChapterItems(mangaUrl, mangaDoc, context) {
     if (items && items.length > 0) return items;
     log(context + " ajax/chapters returned no chapters");
   } catch (e) {
+    if (isCaptchaError(e)) throw e;
     log(context + " ajax/chapters failed: " + errMsg(e));
   }
 

@@ -17,10 +17,8 @@ const DEFAULT_SITE = 1;
 // Gone for good. Still recognised so old subscriptions get a clear message.
 const OFFLINE_HOSTS = ["manhuafast.com", "www.manhuafast.com", "manhuafast.net", "www.manhuafast.net"];
 
-// Cloudflare ties its clearance cookie to the User-Agent that passed the check.
-// Grayjay's captcha browser uses "captcha.userAgent" from ManhuaFastConfig.json,
-// so every request must send the SAME value. Keep the two in sync.
-const USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
+// Used until a Cloudflare check has been passed (see userAgent below)
+const FALLBACK_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
 // Home feed pages, tried in order: the front page, then the "latest" archive
 // page that every Madara site has.
@@ -60,6 +58,14 @@ function asUrl(u) {
   return u.value || u.url || String(u);
 }
 
+// Cloudflare ties its clearance cookie to the User-Agent that passed the check,
+// so requests must send the one Grayjay's captcha window used. The config sets
+// no captcha User-Agent on purpose: the captcha window then has the same one as
+// Grayjay's in-app browser, and a check passed in either counts for both.
+function userAgent() {
+  return (typeof bridge !== "undefined" && bridge.captchaUserAgent) || FALLBACK_USER_AGENT;
+}
+
 function isCloudflareChallenge(response) {
   return !!response && (response.code === 403 || response.code === 503) && !!response.body &&
     (response.body.indexOf("Just a moment") >= 0 || response.body.indexOf("challenge-platform") >= 0);
@@ -67,7 +73,7 @@ function isCloudflareChallenge(response) {
 
 function request(method, url, body, extraHeaders) {
   var origin = "https://" + hostOf(url);
-  var headers = Object.assign({ "User-Agent": USER_AGENT, "Referer": origin + "/" }, extraHeaders || {});
+  var headers = Object.assign({ "User-Agent": userAgent(), "Referer": origin + "/" }, extraHeaders || {});
   var response = method === "POST" ? http.POST(url, body || "", headers, false) : http.GET(url, headers, false);
 
   if (response && response.code < 400 && response.body && response.body.trim().length > 0) return response;

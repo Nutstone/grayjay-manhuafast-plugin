@@ -33,9 +33,12 @@ shows the one item type that opens a link in its in-app browser; tapping works.
 When a site answers the plugin with a Cloudflare check, Grayjay shows
 **"Captcha required"**. Confirm and pass the check once in the window that opens.
 
-`USER_AGENT` in `ManhuaFastScript.js` and `captcha.userAgent` in
-`ManhuaFastConfig.json` must stay identical: Cloudflare ties its clearance cookie
-to the User-Agent that passed the check.
+If the prompt keeps coming back (the window closes right away), open any chapter of
+that site, pass Cloudflare's check on the page, and try again.
+
+Cloudflare ties its clearance cookie to the browser identity (User-Agent) that passed
+the check. The config sets no captcha User-Agent, so the captcha window and Grayjay's
+in-app browser share one, and the plugin sends that one (`bridge.captchaUserAgent`).
 
 ## Files
 

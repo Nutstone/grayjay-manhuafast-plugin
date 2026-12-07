@@ -34,7 +34,10 @@ function curl(method, url, body, headers) {
 }
 
 // The parts of Grayjay's source.js the plugin uses
-function loadPlugin(settings) {
+const WEBVIEW_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36";
+
+// captchaUserAgent: what Grayjay's bridge reports after a captcha (undefined before one)
+function loadPlugin(settings, captchaUserAgent) {
   const pluginRequest = (method) => (url, ...rest) => {
     const headers = rest[rest.length - 2] || {};
     requests.push({ host: new URL(url).hostname, userAgent: headers["User-Agent"] });
@@ -50,6 +53,7 @@ function loadPlugin(settings) {
     http: { GET: pluginRequest("GET"), POST: pluginRequest("POST") },
     domParser: { parseFromString: (html) => new DOMParser().parseFromString(html, "text/html") },
     log: () => {},
+    bridge: { captchaUserAgent },
     Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" } },
     ScriptException, CaptchaRequiredException,
     PlatformID: class { constructor(platform, value, pluginId) { Object.assign(this, { platform, value, pluginId }); } },
@@ -76,11 +80,11 @@ function check(ok, message) {
 
 function testSite(name, index) {
   console.log("\n=== " + name + " ===");
-  const plugin = loadPlugin({ site: String(index) });
+  const plugin = loadPlugin({ site: String(index) }, WEBVIEW_UA);
   const src = plugin.source;
   const base = vm.runInContext("SITES[" + index + "].baseUrl", plugin);
 
-  const probe = curl("GET", base + "/", null, { "User-Agent": CONFIG.captcha.userAgent });
+  const probe = curl("GET", base + "/", null, { "User-Agent": WEBVIEW_UA });
   if ((probe.code === 403 || probe.code === 503) && /Just a moment|challenge-platform/.test(probe.body)) {
     console.log("    BLOCKED: " + base + " answers with a Cloudflare check from this network");
     for (const [label, call] of [
@@ -120,7 +124,7 @@ function testSite(name, index) {
     check(typeof src.isContentDetailsUrl === "undefined",
       "the plugin claims no chapter links (Grayjay would open claimed links in its video player)");
 
-    const page = curl("GET", newest.contentUrl, null, { "User-Agent": CONFIG.captcha.userAgent });
+    const page = curl("GET", newest.contentUrl, null, { "User-Agent": WEBVIEW_UA });
     const images = new DOMParser().parseFromString(page.body, "text/html").querySelectorAll(".reading-content img").length;
     check(page.code === 200 && images > 0, "that chapter page loads with " + images + " page images");
 
@@ -166,10 +170,17 @@ async function testForwarder() {
 
   await testForwarder();
 
-  console.log("\n=== all plugin requests ===");
+  console.log("\n=== User-Agent ===");
   const agents = [...new Set(requests.map((r) => r.userAgent))];
+  check(agents.length === 1 && agents[0] === WEBVIEW_UA, "after a captcha, every request sends the captcha window's User-Agent");
+  check(CONFIG.captcha.userAgent === undefined, "config sets no captcha User-Agent (captcha window = in-app browser)");
+  const fresh = loadPlugin({ site: "1" });
+  const mark = requests.length;
+  fresh.source.searchChannels("martial peak");
+  check(requests.slice(mark).every((r) => r.userAgent === vm.runInContext("FALLBACK_USER_AGENT", fresh)), "before any captcha, the fallback User-Agent is sent");
+
+  console.log("\n=== all plugin requests ===");
   const hosts = [...new Set(requests.map((r) => r.host))];
-  check(agents.length === 1 && agents[0] === CONFIG.captcha.userAgent, "all sent the captcha User-Agent");
   check(hosts.every((h) => CONFIG.allowUrls.includes(h)), "all went to allowed hosts (" + hosts.join(", ") + ")");
 
   console.log("\n=== summary ===");

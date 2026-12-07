@@ -29,8 +29,10 @@ const DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, l
 
 const sentUserAgents = new Set();
 let requestCount = 0;
+const requestedHosts = new Set();
 
 function syncRequest(method, url, body, headers) {
+  requestedHosts.add(new URL(url).hostname);
   const args = ["-s", "-L", "--max-time", "30", "-X", method, "-w", "\n__STATUS__%{http_code}", "-o", "-"];
   const h = Object.assign({ "User-Agent": DEFAULT_UA }, headers || {});
   for (const k of Object.keys(h)) args.push("-H", k + ": " + h[k]);
@@ -109,11 +111,11 @@ function parseReader(link) {
 }
 
 function runProvider(name, index) {
-  console.log("\n=== " + name + " (provider index " + index + ") ===");
+  console.log("\n=== " + name + " (site index " + index + ") ===");
   const logs = [];
   const rt = makeRuntime(logs);
   const src = rt.source;
-  src.enable({ id: CONFIG.id }, { provider: String(index) }, null);
+  src.enable({ id: CONFIG.id }, { site: String(index) }, null);
 
   // Reachability first, so a blocked site isn't reported as a parsing bug.
   const base = vm.runInContext("PROVIDERS[" + index + "].baseUrl", rt);
@@ -163,7 +165,7 @@ function runProvider(name, index) {
     check(ch.url === mangaUrl, "getChannel keeps the subscribed URL");
 
     // 4. Chapters, "Post" mode (previous behaviour): PlatformPostDetails with a link
-    src.enable({ id: CONFIG.id }, { provider: String(index), chapterStyle: "1" }, null);
+    src.enable({ id: CONFIG.id }, { site: String(index), chapterStyle: "1" }, null);
     const postItems = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null).results;
     check(postItems.length > 0 && postItems.every((c) => c.plugin_type === "PlatformPostDetails"),
       "post mode: " + postItems.length + " PlatformPostDetails chapters");
@@ -173,7 +175,7 @@ function runProvider(name, index) {
     check(c0 && c0.content.indexOf('href="' + c0.url + '"') >= 0, "chapter body links to the chapter");
 
     // 5. Chapters, "In-app reader" mode (default): nested items opening reader.html
-    src.enable({ id: CONFIG.id }, { provider: String(index) }, null);
+    src.enable({ id: CONFIG.id }, { site: String(index) }, null);
     const chapters = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null).results;
     check(chapters.length === postItems.length && chapters.every((c) => c.contentType === 11),
       "reader mode (default): " + chapters.length + " nested chapters");
@@ -205,8 +207,8 @@ function runProvider(name, index) {
     const found = src.searchChannels(query, null).results;
     check(found.some((c) => c.url === mangaUrl), "searchChannels(\"" + query + "\") finds " + mangaUrl + " (" + found.length + " results)");
 
-    // 7. A subscription made on ManhuaFast (down) loads from this provider
-    if (index !== 0) {
+    // 7. A subscription made on ManhuaFast (retired) loads from this provider
+    {
       const slug = mangaUrl.split("/manga/")[1];
       const oldSub = "https://manhuafast.com/manga/" + slug;
       const migrated = src.getChannelContents(oldSub, "MIXED", "CHRONOLOGICAL", [], null).results;
@@ -215,6 +217,12 @@ function runProvider(name, index) {
       check(migrated.length > 0 && migrated[0].author.url === oldSub, "…and keeps its subscription identity");
       const key = vm.runInContext("PROVIDERS[" + index + "].key", rt) + "|" + slug.replace(/\/$/, "");
       check(!!JSON.parse(src.saveState()).migrations[key], "saveState remembers the mapping (" + key + ")");
+      try {
+        src.getChannelContents("https://manhuafast.com/manga/no-such-manga-xyz-123/", "MIXED", "CHRONOLOGICAL", [], null);
+        check(false, "missing manga should give an error");
+      } catch (e) {
+        check(/offline and 'no-such-manga-xyz-123' was not found on/.test(e.message), "manga missing on " + name + ": " + e.message);
+      }
     }
   } catch (e) {
     failures++;
@@ -225,7 +233,7 @@ function runProvider(name, index) {
 }
 
 const only = process.argv[2];
-const names = CONFIG.settings.find((s) => s.variable === "provider").options;
+const names = CONFIG.settings.find((s) => s.variable === "site").options;
 const summary = {};
 names.forEach((n, i) => {
   if (only && only.toLowerCase() !== n.toLowerCase()) return;
@@ -269,6 +277,10 @@ async function checkReaderPages() {
 
 (async () => {
 await checkReaderPages();
+
+console.log("\n=== ManhuaFast retired ===");
+check(![...requestedHosts].some((h) => h.indexOf("manhuafast") >= 0), "no request went to ManhuaFast (hosts: " + [...requestedHosts].join(", ") + ")");
+check(!CONFIG.allowUrls.some((u) => u.indexOf("manhuafast") >= 0), "manhuafast removed from allowUrls");
 
 console.log("\n=== User-Agent ===");
 check(sentUserAgents.size === 1 && sentUserAgents.has(CONFIG.captcha.userAgent),

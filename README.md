@@ -1,4 +1,4 @@
-# Grayjay manhua plugin (ManhuaFast / ManhuaUS / ManhuaPlus)
+# Grayjay manhua plugin (ManhuaUS / ManhuaPlus)
 
 Follow manhua in [Grayjay](https://grayjay.app): subscribe to a manga and its new
 chapters appear in your Subscriptions feed.
@@ -11,19 +11,21 @@ In Grayjay, add a source from this URL:
 https://nutstone.github.io/grayjay-manhuafast-plugin/ManhuaFastConfig.json
 ```
 
-## Providers
+## Sites
 
-Pick the site under the plugin's settings → **Provider**:
+Pick the site under the plugin's settings → **Site**:
 
-| Provider   | Site                   | Notes                                        |
-|------------|------------------------|----------------------------------------------|
-| ManhuaFast | manhuafast.com / .net  | Cloudflare check (see below)                 |
-| ManhuaUS   | manhuaus.com           | Cloudflare check (see below)                 |
-| ManhuaPlus | manhuaplus.com         | Default, works without a check               |
+| Site       | Address        | Notes                                |
+|------------|----------------|--------------------------------------|
+| ManhuaUS   | manhuaus.com   | Cloudflare check (see below)         |
+| ManhuaPlus | manhuaplus.com | Default, works without a check       |
 
-Subscriptions follow the selected provider: a manga you subscribed to on one
-site is looked up on the selected one (same name, then search). If it isn't
-there, it keeps loading from its original site.
+Subscriptions follow the selected site: a manga you subscribed to on one site is
+looked up on the selected one (same name, then search).
+
+ManhuaFast is offline and was removed. Existing ManhuaFast subscriptions keep
+working: each manga is looked up on the selected site. If it isn't there, the
+subscription shows an error; re-subscribe from search.
 
 ## Reading chapters
 
@@ -57,8 +59,8 @@ chapter, old ManhuaFast subscriptions, captcha handling):
 ```
 cd test
 npm install
-node live-test.js            # all providers
-node live-test.js ManhuaPlus # one provider
+node live-test.js            # all sites
+node live-test.js ManhuaPlus # one site
 ```
 
 Sites that answer with a Cloudflare check from your network are reported as

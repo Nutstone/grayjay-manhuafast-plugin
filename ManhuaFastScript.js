@@ -14,29 +14,35 @@ const PLATFORM_CLAIMTYPE = 2;
 
 const PROVIDERS = [
   {
-    key: "manhuafast",
-    name: "ManhuaFast",
-    baseUrl: "https://manhuafast.com",
-    fallbackUrl: "https://manhuafast.net",
-    hosts: ["manhuafast.com", "www.manhuafast.com", "manhuafast.net", "www.manhuafast.net"],
-  },
-  {
     key: "manhuaus",
     name: "ManhuaUS",
     baseUrl: "https://manhuaus.com",
-    fallbackUrl: null,
     hosts: ["manhuaus.com", "www.manhuaus.com"],
   },
   {
     key: "manhuaplus",
     name: "ManhuaPlus",
     baseUrl: "https://manhuaplus.com",
-    fallbackUrl: null,
     hosts: ["manhuaplus.com", "www.manhuaplus.com"],
   },
 ];
 
-const DEFAULT_PROVIDER_INDEX = 2; // ManhuaPlus: works without a Cloudflare check
+// Sites that are gone. Their manga links are still recognised so existing
+// subscriptions keep working: each manga is looked up on the selected site,
+// and the retired site itself is never contacted.
+const RETIRED_PROVIDERS = [
+  {
+    key: "manhuafast",
+    name: "ManhuaFast",
+    baseUrl: "https://manhuafast.com",
+    hosts: ["manhuafast.com", "www.manhuafast.com", "manhuafast.net", "www.manhuafast.net"],
+    retired: true,
+  },
+];
+
+const KNOWN_PROVIDERS = PROVIDERS.concat(RETIRED_PROVIDERS);
+
+const DEFAULT_PROVIDER_INDEX = 1; // ManhuaPlus: works without a Cloudflare check
 
 // Pages tried (in order) for the home feed. The front page is what the
 // plugin has always used; the archive page is the same .page-item-detail
@@ -45,7 +51,7 @@ const HOME_PATHS = ["/", "/manga/?m_orderby=latest"];
 
 function hostPattern() {
   var hosts = [];
-  PROVIDERS.forEach(function (p) {
+  KNOWN_PROVIDERS.forEach(function (p) {
     p.hosts.forEach(function (h) { hosts.push(h.replace(/\./g, "\\.")); });
   });
   return "(?:" + hosts.join("|") + ")";
@@ -115,8 +121,8 @@ function providerForUrl(url) {
   var m = /^https?:\/\/([^\/?#]+)/.exec(url || "");
   if (!m) return null;
   var host = m[1].toLowerCase();
-  for (var i = 0; i < PROVIDERS.length; i++) {
-    if (PROVIDERS[i].hosts.indexOf(host) >= 0) return PROVIDERS[i];
+  for (var i = 0; i < KNOWN_PROVIDERS.length; i++) {
+    if (KNOWN_PROVIDERS[i].hosts.indexOf(host) >= 0) return KNOWN_PROVIDERS[i];
   }
   return null;
 }
@@ -124,14 +130,6 @@ function providerForUrl(url) {
 // ===========================
 // HTTP
 // ===========================
-
-function getFallbackUrl(url) {
-  var p = providerForUrl(url);
-  if (p && p.fallbackUrl && url.indexOf(p.baseUrl) === 0) {
-    return p.fallbackUrl + url.substring(p.baseUrl.length);
-  }
-  return null;
-}
 
 function originOf(url) {
   var m = /^(https?:\/\/[^\/?#]+)/.exec(url || "");
@@ -177,49 +175,22 @@ function doRequest(method, url, postBody, headers) {
   return http.GET(url, headers, false);
 }
 
-// One request with primary -> fallback domain retry (ManhuaFast .com -> .net).
 function request(method, url, postBody, extraHeaders) {
   var headers = Object.assign({ "User-Agent": USER_AGENT }, extraHeaders || {});
   headers["Referer"] = originOf(url) + "/";
 
   log("HTTP " + method + " -> " + url);
   var response = null;
-  var error = null;
-
   try {
     response = doRequest(method, url, postBody, headers);
-    log("HTTP " + method + " primary code=" + (response ? response.code : "null") + " bodyLen=" + (response && response.body ? response.body.length : 0));
+    log("HTTP " + method + " code=" + (response ? response.code : "null") + " bodyLen=" + (response && response.body ? response.body.length : 0));
   } catch (e) {
-    error = e;
-    log("HTTP " + method + " primary exception: " + errMsg(e));
-    response = null;
+    throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for " + url + ": " + errMsg(e));
   }
 
   if (isUsableResponse(response)) return response;
-
-  var fallbackUrl = getFallbackUrl(url);
-  if (!fallbackUrl) {
-    if (isCloudflareChallenge(response)) captchaRequired(method, url);
-    throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for " + url + " — " +
-      (response ? describeFailure(response) : (error ? errMsg(error) : "no response")));
-  }
-
-  log("HTTP " + method + " trying fallback -> " + fallbackUrl);
-  headers["Referer"] = originOf(fallbackUrl) + "/";
-
-  var fallbackResponse = null;
-  try {
-    fallbackResponse = doRequest(method, fallbackUrl, postBody, headers);
-    log("HTTP " + method + " fallback code=" + (fallbackResponse ? fallbackResponse.code : "null") + " bodyLen=" + (fallbackResponse && fallbackResponse.body ? fallbackResponse.body.length : 0));
-  } catch (e) {
-    throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for both " + url + " and " + fallbackUrl + ": " + errMsg(e));
-  }
-
-  if (isUsableResponse(fallbackResponse)) return fallbackResponse;
-
-  if (isCloudflareChallenge(response) || isCloudflareChallenge(fallbackResponse)) captchaRequired(method, url);
-
-  throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for both " + url + " and " + fallbackUrl + " — " + describeFailure(fallbackResponse));
+  if (isCloudflareChallenge(response)) captchaRequired(method, url);
+  throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for " + url + " — " + describeFailure(response));
 }
 
 function requestGET(url, extraHeaders) {
@@ -290,7 +261,7 @@ function imageSrc(imgElement) {
   return "";
 }
 
-// Canonical form of a known-site URL: http -> https, www./fallback host ->
+// Canonical form of a known-site URL: http -> https, www./mirror host ->
 // the provider's baseUrl. Keeps IDs stable whichever domain served a link.
 function toPrimaryUrl(url) {
   if (!url || typeof url !== "string") return url;
@@ -368,8 +339,10 @@ source.enable = function (conf, settings, savedState) {
   config.id = conf && conf.id ? conf.id : config.id;
 
   var idx = DEFAULT_PROVIDER_INDEX;
-  if (settings && settings.provider !== undefined && settings.provider !== null && settings.provider !== "") {
-    var parsed = parseInt(settings.provider);
+  // "site" replaced the old "provider" setting when ManhuaFast was dropped:
+  // the old option indexes no longer match, so they are ignored.
+  if (settings && settings.site !== undefined && settings.site !== null && settings.site !== "") {
+    var parsed = parseInt(settings.site);
     if (!isNaN(parsed) && parsed >= 0 && parsed < PROVIDERS.length) idx = parsed;
   }
   activeProvider = PROVIDERS[idx];
@@ -493,6 +466,16 @@ function resolveMangaOnProvider(provider, slug, pageCache) {
 // Returns { url, response } where url is the page actually used.
 function fetchMangaPage(url) {
   var urlProvider = providerForUrl(url);
+  if (urlProvider && urlProvider.retired) {
+    var oldSlug = mangaSlug(url);
+    var pageCache0 = {};
+    var found = oldSlug ? resolveMangaOnProvider(activeProvider, oldSlug, pageCache0) : null;
+    if (!found) {
+      throw new ScriptException("[" + PLATFORM + "] " + urlProvider.name + " is offline and '" + oldSlug +
+        "' was not found on " + activeProvider.name + ". Try the other site in the plugin settings, or re-subscribe from search.");
+    }
+    return { url: found, response: pageCache0.response || requestGET(found) };
+  }
   if (urlProvider && urlProvider.key !== activeProvider.key) {
     var slug = mangaSlug(url);
     if (slug) {

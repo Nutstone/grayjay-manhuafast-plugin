@@ -64,6 +64,8 @@ function hostPattern() {
 const USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
 const REGEX_CHANNEL_URL = new RegExp("^https?:\\/\\/" + hostPattern() + "\\/manga\\/([^\\/?#]+)\\/?$");
+// /manga/<slug>/<chapter>/
+const REGEX_CHAPTER_URL = new RegExp("^https?:\\/\\/" + hostPattern() + "\\/manga\\/([^\\/?#]+)\\/([^\\/?#]+)\\/?(?:[?#].*)?$");
 const REGEX_HUMAN_AGO = /([0-9]+) (second|seconds|min|mins|hour|hours|day|days|week|weeks|month|months|year|years) ago/;
 
 const config = {};
@@ -747,25 +749,43 @@ function rememberImages(chapterUrl, images) {
   while (imageCacheOrder.length > IMAGE_CACHE_LIMIT) delete imageCache[imageCacheOrder.shift()];
 }
 
+// Reads a chapter page: { images, title, manga }. Caches the image list.
+function readChapterPage(chapterUrl) {
+  var doc = parseHTML(requestGET(chapterUrl).body, chapterUrl);
+  var imgs = doc.querySelectorAll(".reading-content img");
+  var list = [];
+  for (var i = 0; imgs && i < imgs.length; i++) {
+    var src = imageSrc(imgs[i]);
+    if (src && /^https?:\/\//.test(src)) list.push(src);
+  }
+  log("readChapterPage " + chapterUrl + " -> " + list.length + " pages");
+  rememberImages(chapterUrl, list);
+  var crumbs = doc.querySelectorAll(".breadcrumb li a");
+  var heading = firstElement(doc, ["#chapter-heading", ".breadcrumb li.active", "h1"]);
+  return {
+    images: list,
+    title: heading ? String(heading.textContent || "").trim() : "",
+    manga: crumbs && crumbs.length > 1 ? String(crumbs[1].textContent || "").trim() : "",
+  };
+}
+
 // Page image URLs of a chapter (cached). Returns [] when they can't be read.
 function chapterImages(chapterUrl) {
   if (imageCache[chapterUrl]) return imageCache[chapterUrl];
   try {
-    var doc = parseHTML(requestGET(chapterUrl).body, chapterUrl);
-    var imgs = doc.querySelectorAll(".reading-content img");
-    var list = [];
-    for (var i = 0; imgs && i < imgs.length; i++) {
-      var src = imageSrc(imgs[i]);
-      if (src && /^https?:\/\//.test(src)) list.push(src);
-    }
-    log("chapterImages " + chapterUrl + " -> " + list.length + " pages");
-    rememberImages(chapterUrl, list);
-    return list;
+    return readChapterPage(chapterUrl).images;
   } catch (e) {
     if (isCaptchaError(e)) throw e;
     log("chapterImages " + chapterUrl + " failed: " + errMsg(e));
     return [];
   }
+}
+
+// Link that sends Grayjay's browser to the chapter's own page. Items never link
+// to a chapter URL directly: the plugin claims those (isContentDetailsUrl), and
+// Grayjay opens claimed links from the feed or a post in its video player.
+function forwardUrl(chapterUrl) {
+  return READER_URL + "#o=" + encodeURIComponent(chapterUrl);
 }
 
 function commonPrefix(list) {
@@ -846,15 +866,15 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
     });
     // Step 2: final links, next/previous pointing at the neighbours' readers where they exist.
     chapters.forEach(function (ch, i) {
-      if (!ch.baseLink) { ch.link = ch.url; return; }
+      if (!ch.baseLink) { ch.link = forwardUrl(ch.url); return; }
       var newer = i > 0 ? chapters[i - 1] : null;
       var older = i + 1 < chapters.length ? chapters[i + 1] : null;
       ch.link = readerUrl(ch, header.title,
-        newer ? newer.baseLink || newer.url : null,
-        older ? older.baseLink || older.url : null);
+        newer ? newer.baseLink || forwardUrl(newer.url) : null,
+        older ? older.baseLink || forwardUrl(older.url) : null);
     });
   } else {
-    chapters.forEach(function (ch) { ch.link = ch.url; });
+    chapters.forEach(function (ch) { ch.link = forwardUrl(ch.url); });
   }
 
   chapters.forEach(function (ch, index) {
@@ -877,7 +897,7 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
     } else {
       var htmlBody =
         '<div style="padding:12px;">' +
-        '<p><a href="' + ch.url + '">Open chapter in browser</a></p>' +
+        '<p><a href="' + ch.link + '">Open chapter in browser</a></p>' +
         '<p></p>' +
         '</div>';
       item = new PlatformPostDetails({
@@ -898,4 +918,64 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
 
   log(ctx + " returning count=" + posts.length);
   return new ContentPager(posts, false, { continuationToken: continuationToken });
+};
+
+// ===========================
+// Content details (chapter URLs)
+//
+// Subscription items saved by older plugin versions are posts without their
+// details; opening one makes Grayjay ask for the chapter URL. This answers
+// with a post that links to the reader. After a Subscriptions refresh those
+// items are replaced by in-app reader items.
+// ===========================
+
+source.isContentDetailsUrl = function (url) {
+  return REGEX_CHAPTER_URL.test(asUrl(url));
+};
+
+source.getContentDetails = function (url) {
+  var chapterUrl = toPrimaryUrl(asUrl(url));
+  var m = REGEX_CHAPTER_URL.exec(chapterUrl);
+  if (!m) throw new ScriptException("[" + PLATFORM + "] not a chapter URL: " + chapterUrl);
+  var slug = m[1], chapterSlug = m[2];
+  var mangaUrl = chapterUrl.substring(0, chapterUrl.indexOf("/manga/") + 7) + slug + "/";
+
+  // A chapter from another (or retired) site is read from the selected site
+  var fetchUrl = chapterUrl;
+  var p = providerForUrl(chapterUrl);
+  if (p && p.key !== activeProvider.key) {
+    var resolved = resolveMangaOnProvider(activeProvider, slug);
+    if (resolved) fetchUrl = resolved + chapterSlug + "/";
+    else if (p.retired) {
+      throw new ScriptException("[" + PLATFORM + "] " + p.name + " is offline and '" + slug + "' was not found on " + activeProvider.name);
+    }
+  }
+
+  var page = readChapterPage(fetchUrl);
+  var chapterName = page.title || chapterSlug.replace(/-/g, " ");
+  if (page.manga && chapterName.indexOf(page.manga + " - ") === 0) chapterName = chapterName.substring(page.manga.length + 3);
+  var mangaName = page.manga || slug.replace(/-/g, " ");
+  var link = page.images.length > 0
+    ? readerUrl({ name: chapterName, url: fetchUrl, images: page.images }, mangaName, null, null)
+    : forwardUrl(fetchUrl);
+
+  var author = new PlatformAuthorLink(
+    new PlatformID(PLATFORM, channelIdValue(mangaUrl, "getContentDetails"), config.id, PLATFORM_CLAIMTYPE),
+    mangaName, mangaUrl, "", 0, "");
+
+  return new PlatformPostDetails({
+    id: new PlatformID(PLATFORM, chapterUrl, config.id, PLATFORM_CLAIMTYPE),
+    author: author,
+    name: chapterName,
+    datetime: 0,
+    url: chapterUrl,
+    description: "",
+    content:
+      '<div style="padding:12px;">' +
+      '<p><a href="' + link + '">Open chapter in reader</a> (' + page.images.length + ' pages)</p>' +
+      '<p>This item was saved by an older plugin version. Pull down to refresh Subscriptions; ' +
+      'chapters then open inside Grayjay.</p>' +
+      '</div>',
+    textType: Type.Text.HTML
+  });
 };

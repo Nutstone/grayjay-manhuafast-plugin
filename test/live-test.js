@@ -172,7 +172,10 @@ function runProvider(name, index) {
     const c0 = postItems[0];
     check(c0 && c0.url.indexOf(mangaUrl) === 0, "newest chapter: " + (c0 && c0.name) + " -> " + (c0 && c0.url));
     check(c0 && c0.datetime > 0, "chapter has a release time (" + (c0 && new Date(c0.datetime * 1000).toISOString()) + ")");
-    check(c0 && c0.content.indexOf('href="' + c0.url + '"') >= 0, "chapter body links to the chapter");
+    const postLink = (c0.content.match(/href="([^"]+)"/) || [])[1] || "";
+    check(postLink.indexOf("#o=" + encodeURIComponent(c0.url)) > 0, "chapter body links to the chapter (via reader.html forward)");
+    check(postItems.every((c) => !src.isContentDetailsUrl((c.content.match(/href="([^"]+)"/) || [])[1])),
+      "no post links to a URL the plugin claims (Grayjay would open it in the video player)");
 
     // 5. Chapters, "In-app reader" mode (default): nested items opening reader.html
     src.enable({ id: CONFIG.id }, { site: String(index) }, null);
@@ -193,8 +196,18 @@ function runProvider(name, index) {
       "newest chapter: no 'next', 'previous' opens the reader for " + chapters[1].name);
     check(chapters.slice(0, prefetch).every((c) => c.contentUrl.indexOf(readerBase) === 0),
       "newest " + prefetch + " chapters open the reader");
-    check(chapters.length <= prefetch || chapters[prefetch].contentUrl === chapters[prefetch].url,
-      "older chapters open the site's page (" + (chapters[prefetch] ? chapters[prefetch].contentUrl : "-") + ")");
+    check(chapters.length <= prefetch || chapters[prefetch].contentUrl === readerBase + "#o=" + encodeURIComponent(chapters[prefetch].url),
+      "older chapters forward to the site's page (" + (chapters[prefetch] ? chapters[prefetch].contentUrl : "-") + ")");
+    check(chapters.every((c) => !src.isContentDetailsUrl(c.contentUrl)),
+      "no item links to a URL the plugin claims (Grayjay would open it in the video player)");
+
+    // 5b. Items saved by older versions: Grayjay asks for the chapter URL
+    check(src.isContentDetailsUrl(c0.url) && !src.isContentDetailsUrl(mangaUrl), "isContentDetailsUrl: chapter yes, manga no");
+    const det = src.getContentDetails(c0.url);
+    const detLink = (det.content.match(/href="([^"]+)"/) || [])[1] || "";
+    check(det.plugin_type === "PlatformPostDetails" && parseReader(detLink).images.length === siteImgs,
+      "old cached chapter loads: \"" + det.name + "\" by \"" + det.author.name + "\", reader link with " + parseReader(detLink).images.length + " pages");
+    readerChecks.push({ name: name + ", forward to site page", forward: chapters[prefetch] ? chapters[prefetch].url : c0.url });
     check(chapters[0].contentThumbnails.sources.length === 1, "nested item shows the manga cover");
     check(!!JSON.parse(src.saveState()).images[c0.url], "page list cached in saveState");
     const reqBefore = requestCount;
@@ -217,6 +230,10 @@ function runProvider(name, index) {
       check(migrated.length > 0 && migrated[0].author.url === oldSub, "…and keeps its subscription identity");
       const key = vm.runInContext("PROVIDERS[" + index + "].key", rt) + "|" + slug.replace(/\/$/, "");
       check(!!JSON.parse(src.saveState()).migrations[key], "saveState remembers the mapping (" + key + ")");
+      const oldChapter = "https://manhuafast.com/manga/" + slug + c0.url.split("/").slice(-2).join("/");
+      const oldDet = src.getContentDetails(oldChapter);
+      check(parseReader((oldDet.content.match(/href="([^"]+)"/) || [])[1] || "").q.get("o") === c0.url,
+        "old ManhuaFast chapter " + oldChapter + " is read from " + name);
       try {
         src.getChannelContents("https://manhuafast.com/manga/no-such-manga-xyz-123/", "MIXED", "CHRONOLOGICAL", [], null);
         check(false, "missing manga should give an error");
@@ -247,6 +264,14 @@ async function checkReaderPages() {
   const browser = await chromium.launch();
   for (const rc of readerChecks) {
     console.log("\n=== reader.html (" + rc.name + ") ===");
+    if (rc.forward) {
+      const pg = await browser.newPage();
+      await pg.goto("file://" + READER_FILE + "#o=" + encodeURIComponent(rc.forward), { waitUntil: "commit" }).catch(() => {});
+      await pg.waitForURL(rc.forward, { timeout: 30000, waitUntil: "commit" }).catch(() => {});
+      check(pg.url() === rc.forward, "reader.html#o=… forwards to " + pg.url());
+      await pg.close();
+      continue;
+    }
     // Same page as on GitHub Pages, loaded from this checkout with the plugin's hash
     const local = "file://" + READER_FILE + "#" + rc.link.split("#")[1];
     const pg = await browser.newPage({ viewport: { width: 412, height: 860 } });

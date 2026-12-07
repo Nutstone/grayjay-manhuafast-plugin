@@ -1,12 +1,12 @@
 {
 	"name": "Manhua (ManhuaUS / ManhuaPlus)",
-	"description": "Follow manhua from ManhuaUS or ManhuaPlus in Grayjay. Old ManhuaFast subscriptions move to the selected site.",
+	"description": "Follow manhua from ManhuaUS or ManhuaPlus. Chapters open on the site's page inside Grayjay.",
 	"author": "nuthug",
 	"authorUrl": "https://raw.githubusercontent.com/Nutstone/",
 	"sourceUrl": "https://nutstone.github.io/grayjay-manhuafast-plugin/ManhuaFastConfig.json",
 	"repositoryUrl": "https://nutstone.github.io/grayjay-manhuafast-plugin/",
 	"scriptUrl": "./ManhuaFastScript.js",
-	"version": 12,
+	"version": 13,
 	"iconUrl": "./d7dfe5ef-4332-4ffa-b890-1b703d22ca0d.png",
 	"id": "cd1dff4b-89d3-4326-8c8c-930da64cec5c",
 	"scriptSignature": "",
@@ -27,23 +27,12 @@
 		{
 			"variable": "site",
 			"name": "Site",
-			"description": "Site to load from. Subscriptions follow this choice: each manga is looked up on the selected site (same name first, then search). Old ManhuaFast subscriptions are moved here automatically.",
+			"description": "Site used for Home and for searching manga. Subscriptions always load from the site they were made on.",
 			"type": "Dropdown",
 			"default": "1",
 			"options": [
 				"ManhuaUS",
 				"ManhuaPlus"
-			]
-		},
-		{
-			"variable": "chapterStyle",
-			"name": "Open chapters",
-			"description": "In-app reader: tapping a chapter in Subscriptions or on a manga page opens it inside Grayjay. The newest 3 chapters of each manga open in a reader with tap-to-scroll (tap the lower part to scroll down, the top part to scroll up); older ones open the site's page. Grayjay shows these items with a 'missing plugin' overlay in the feed; tapping still works. Post: the previous style, where the chapter link opens your external browser.",
-			"type": "Dropdown",
-			"default": "0",
-			"options": [
-				"In-app reader",
-				"Post (external browser)"
 			]
 		}
 	],

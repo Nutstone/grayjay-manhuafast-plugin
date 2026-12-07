@@ -3,135 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Chapter</title>
-<style>
-  html, body { margin: 0; padding: 0; background: #111; color: #ddd; font: 15px/1.4 system-ui, sans-serif; }
-  header, footer { padding: 12px 14px; }
-  header h1 { margin: 0; font-size: 16px; font-weight: 600; color: #fff; }
-  header p { margin: 2px 0 0; font-size: 13px; color: #999; }
-  #pages img { display: block; width: 100%; height: auto; min-height: 40vh; background: #1b1b1b; }
-  #pages img.loaded { min-height: 0; }
-  nav { display: flex; gap: 10px; }
-  nav a { flex: 1; padding: 12px; text-align: center; border-radius: 8px; background: #2a2a2a; color: #fff; text-decoration: none; }
-  nav a.primary { background: #2563eb; }
-  nav a[hidden] { display: none; }
-  footer .orig { display: block; margin-top: 14px; text-align: center; color: #888; font-size: 13px; }
-  #hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 6px 12px; border-radius: 14px;
-          background: rgba(0,0,0,.75); color: #fff; font-size: 13px; transition: opacity .6s; pointer-events: none; }
-  #pos { position: fixed; right: 8px; top: 8px; padding: 2px 8px; border-radius: 10px; background: rgba(0,0,0,.6);
-         color: #ccc; font-size: 12px; pointer-events: none; }
-</style>
+<title>Opening chapter…</title>
+<style>body { background: #111; color: #ccc; font: 15px system-ui, sans-serif; padding: 24px; }</style>
 </head>
 <body>
-<header><h1 id="title"></h1><p id="manga"></p></header>
-<main id="pages"></main>
-<footer>
-  <nav><a id="prev">‹ Previous</a><a id="next" class="primary">Next chapter ›</a></nav>
-  <a id="orig" class="orig">Open the original page</a>
-</footer>
-<div id="hint">Tap lower part to scroll down · top part to scroll up</div>
-<div id="pos"></div>
+<p id="msg">Opening chapter…</p>
 <script>
-// Reader for the Grayjay manhua plugin.
-// Everything comes from the URL hash, written by ManhuaFastScript.js:
-//   m = manga title, s = index of the chapter to show (0 = newest),
-//   x = site page of the chapter before the oldest one listed,
-//   per chapter j: tj = title, oj = original page, pj = common prefix of the
-//   image URLs, ij = image URL suffixes ("|"-separated).
-//   A hash with only "o" forwards to that page.
+// Plugin versions 9–12 linked chapters to this page, with the chapter's own
+// address in the hash ("o", or "o<n>" with "s" = n). Current versions link to
+// the chapter directly; this page only forwards items saved by those versions.
 (function () {
-  var pages = document.getElementById("pages");
-  var pos = document.getElementById("pos");
-
-  function setLink(id, href) {
-    var a = document.getElementById(id);
-    if (href) { a.href = href; a.hidden = false; }
-    else { a.removeAttribute("href"); a.hidden = true; }
-  }
-
-  // Draws the chapter selected in the hash. Previous/next only change the
-  // selected index ("s"), which doesn't reload the page, so this runs again.
-  function render() {
-    var q = new URLSearchParams(location.hash.slice(1));
-    var chapters = [];
-    for (var j = 0; q.has("o" + j); j++) {
-      var prefix = q.get("p" + j) || "";
-      chapters.push({
-        title: q.get("t" + j) || "",
-        url: q.get("o" + j),
-        images: (q.get("i" + j) || "").split("|").filter(Boolean).map(function (s) { return prefix + s; }),
-      });
-    }
-    var sel = Math.min(Math.max(parseInt(q.get("s") || "0", 10) || 0, 0), Math.max(chapters.length - 1, 0));
-    var ch = chapters[sel];
-
-    // Nothing to show: go to the chapter page itself (still inside Grayjay's browser)
-    if (!ch || ch.images.length === 0) {
-      var target = ch ? ch.url : q.get("o");
-      if (target) location.replace(target);
-      return;
-    }
-
-    function select(k) { q.set("s", String(k)); return "#" + q.toString(); }
-
-    document.title = ch.title || "Chapter";
-    document.getElementById("title").textContent = ch.title;
-    document.getElementById("manga").textContent = q.get("m") || "";
-    setLink("next", sel > 0 ? select(sel - 1) : null);                       // list is newest first
-    setLink("prev", sel + 1 < chapters.length ? select(sel + 1) : q.get("x"));
-    setLink("orig", ch.url);
-
-    failed = 0;
-    pages.textContent = "";
-    ch.images.forEach(function (src, idx) {
-      var img = document.createElement("img");
-      img.alt = "Page " + (idx + 1);
-      img.referrerPolicy = "no-referrer";
-      img.decoding = "async";
-      if (idx > 2) img.loading = "lazy";
-      img.onload = function () { img.classList.add("loaded"); };
-      // If the first pages can't load here (e.g. the site's images sit behind a
-      // Cloudflare check that needs the site's own cookie), open the site's page.
-      if (idx < 2) img.onerror = function () { pageFailed(ch.url); };
-      img.src = src;
-      pages.appendChild(img);
-    });
-    window.scrollTo(0, 0);
-    updatePos();
-  }
-
-  var failed = 0;
-  function pageFailed(url) {
-    if (++failed < 2 && document.querySelectorAll("#pages img").length > 1) return;
-    var hint = document.getElementById("hint");
-    hint.textContent = "Pages can't load here — opening the site's page…";
-    hint.style.opacity = "1";
-    setTimeout(function () { location.replace(url); }, 1200);
-  }
-
-  function updatePos() {
-    var imgs = pages.children, mid = window.innerHeight / 2, current = 0;
-    for (var k = 0; k < imgs.length; k++) {
-      if (imgs[k].getBoundingClientRect().top <= mid) current = k + 1;
-    }
-    pos.textContent = (current || 1) + " / " + imgs.length;
-  }
-
-  // Tap-to-scroll: top 30% of the screen scrolls up, the rest scrolls down.
-  var STEP = 0.85;
-  document.addEventListener("click", function (e) {
-    if (e.target.closest("a, button")) return;
-    var h = window.innerHeight;
-    var dir = e.clientY < h * 0.3 ? -1 : 1;
-    window.scrollBy({ top: dir * h * STEP, behavior: "smooth" });
-  });
-
-  window.addEventListener("scroll", updatePos, { passive: true });
-  window.addEventListener("hashchange", render);
-  render();
-
-  setTimeout(function () { document.getElementById("hint").style.opacity = "0"; }, 2500);
+  var q = new URLSearchParams(location.hash.slice(1));
+  var target = q.get("o" + (q.get("s") || "0")) || q.get("o");
+  if (target && /^https:\/\//.test(target)) location.replace(target);
+  else document.getElementById("msg").textContent = "Nothing to open. Refresh your Subscriptions in Grayjay.";
 })();
 </script>
 </body>

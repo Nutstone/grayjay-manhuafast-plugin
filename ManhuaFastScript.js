@@ -797,17 +797,19 @@ function commonPrefix(list) {
   return prefix.substring(0, prefix.lastIndexOf("/") + 1);
 }
 
-function readerUrl(ch, mangaTitle, nextLink, prevLink) {
-  var prefix = commonPrefix(ch.images);
-  var parts = [
-    "t=" + encodeURIComponent(ch.name),
-    "m=" + encodeURIComponent(mangaTitle),
-    "o=" + encodeURIComponent(ch.url),
-    "p=" + encodeURIComponent(prefix),
-    "i=" + ch.images.map(function (u) { return encodeURIComponent(u.substring(prefix.length)); }).join("|"),
-  ];
-  if (nextLink) parts.push("n=" + encodeURIComponent(nextLink));
-  if (prevLink) parts.push("v=" + encodeURIComponent(prevLink));
+// Reader link for `chapters` (newest first, each { name, url, images }),
+// opening chapters[selected]. Previous/next switch between these chapters
+// inside the reader; "Previous" on the oldest one goes to olderUrl (a site page).
+function readerUrl(chapters, mangaTitle, selected, olderUrl) {
+  var parts = ["m=" + encodeURIComponent(mangaTitle), "s=" + selected];
+  if (olderUrl) parts.push("x=" + encodeURIComponent(olderUrl));
+  chapters.forEach(function (ch, j) {
+    var prefix = commonPrefix(ch.images);
+    parts.push("t" + j + "=" + encodeURIComponent(ch.name));
+    parts.push("o" + j + "=" + encodeURIComponent(ch.url));
+    parts.push("p" + j + "=" + encodeURIComponent(prefix));
+    parts.push("i" + j + "=" + ch.images.map(function (u) { return encodeURIComponent(u.substring(prefix.length)); }).join("|"));
+  });
   return READER_URL + "#" + parts.join("&");
 }
 
@@ -855,23 +857,14 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
     for (var n = 0; n < chapters.length && n < READER_PREFETCH; n++) {
       chapters[n].images = chapterImages(chapters[n].url);
     }
-    // List is newest first: chapters[i - 1] is the next (newer) chapter.
-    // Step 1: base reader links, next/previous pointing at the sites' pages.
+    // The newest chapters with pages share one reader link (selected index differs)
+    var ready = [];
+    while (ready.length < chapters.length && chapters[ready.length].images && chapters[ready.length].images.length > 0) {
+      ready.push(chapters[ready.length]);
+    }
+    var older = chapters[ready.length] ? chapters[ready.length].url : null;
     chapters.forEach(function (ch, i) {
-      if (ch.images && ch.images.length > 0) {
-        ch.baseLink = readerUrl(ch, header.title,
-          i > 0 ? chapters[i - 1].url : null,
-          i + 1 < chapters.length ? chapters[i + 1].url : null);
-      }
-    });
-    // Step 2: final links, next/previous pointing at the neighbours' readers where they exist.
-    chapters.forEach(function (ch, i) {
-      if (!ch.baseLink) { ch.link = forwardUrl(ch.url); return; }
-      var newer = i > 0 ? chapters[i - 1] : null;
-      var older = i + 1 < chapters.length ? chapters[i + 1] : null;
-      ch.link = readerUrl(ch, header.title,
-        newer ? newer.baseLink || forwardUrl(newer.url) : null,
-        older ? older.baseLink || forwardUrl(older.url) : null);
+      ch.link = i < ready.length ? readerUrl(ready, header.title, i, older) : forwardUrl(ch.url);
     });
   } else {
     chapters.forEach(function (ch) { ch.link = forwardUrl(ch.url); });
@@ -956,7 +949,7 @@ source.getContentDetails = function (url) {
   if (page.manga && chapterName.indexOf(page.manga + " - ") === 0) chapterName = chapterName.substring(page.manga.length + 3);
   var mangaName = page.manga || slug.replace(/-/g, " ");
   var link = page.images.length > 0
-    ? readerUrl({ name: chapterName, url: fetchUrl, images: page.images }, mangaName, null, null)
+    ? readerUrl([{ name: chapterName, url: fetchUrl, images: page.images }], mangaName, 0, null)
     : forwardUrl(fetchUrl);
 
   var author = new PlatformAuthorLink(

@@ -104,10 +104,14 @@ function check(cond, msg) {
 const READER_FILE = path.join(__dirname, "..", "reader.html");
 const readerChecks = []; // reader URLs to open in a real browser at the end
 
+// Selected chapter of a reader link (see reader.html for the format)
 function parseReader(link) {
   const q = new URLSearchParams(link.split("#")[1] || "");
-  const prefix = q.get("p") || "";
-  return { q, images: (q.get("i") || "").split("|").filter(Boolean).map((x) => prefix + x) };
+  let count = 0; while (q.has("o" + count)) count++;
+  const sel = parseInt(q.get("s") || "0", 10);
+  const prefix = q.get("p" + sel) || "";
+  return { q, count, sel, url: q.get("o" + sel) || q.get("o"),
+    images: (q.get("i" + sel) || "").split("|").filter(Boolean).map((x) => prefix + x) };
 }
 
 function runProvider(name, index) {
@@ -192,8 +196,12 @@ function runProvider(name, index) {
       "newest chapter opens the reader with all " + r0.images.length + " pages (site page has " + siteImgs + ")");
     check(r0.images.every((u) => /^https:\/\/\S+$/.test(u)), "page URLs are clean absolute URLs (" + r0.images[0] + ")");
     check(chapters[0].contentUrl.length < 20000, "reader link length " + chapters[0].contentUrl.length + " chars");
-    check(!r0.q.get("n") && (r0.q.get("v") || "").indexOf(readerBase) === 0,
-      "newest chapter: no 'next', 'previous' opens the reader for " + chapters[1].name);
+    check(r0.sel === 0 && r0.count === Math.min(prefetch, chapters.length),
+      "reader link carries the newest " + r0.count + " chapters, opens #" + r0.sel);
+    const r1 = parseReader(chapters[1].contentUrl);
+    check(r1.sel === 1 && r1.url === chapters[1].url && r1.images.length > 0, chapters[1].name + " opens the same reader at its own chapter");
+    check(chapters.length <= prefetch || r0.q.get("x") === chapters[prefetch].url,
+      "'Previous' past the oldest listed chapter goes to " + r0.q.get("x"));
     check(chapters.slice(0, prefetch).every((c) => c.contentUrl.indexOf(readerBase) === 0),
       "newest " + prefetch + " chapters open the reader");
     check(chapters.length <= prefetch || chapters[prefetch].contentUrl === readerBase + "#o=" + encodeURIComponent(chapters[prefetch].url),
@@ -213,7 +221,7 @@ function runProvider(name, index) {
     const reqBefore = requestCount;
     src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null);
     check(requestCount - reqBefore <= 2, "refresh reuses cached page lists (" + (requestCount - reqBefore) + " requests)");
-    readerChecks.push({ name, link: chapters[0].contentUrl, pages: r0.images.length });
+    readerChecks.push({ name, link: chapters[0].contentUrl, pages: r0.images.length, count: r0.count, older: r0.q.get("x") });
 
     // 6. Search finds the same manga
     const query = ch.name.split(/\s+/).slice(0, 3).join(" ");
@@ -232,7 +240,7 @@ function runProvider(name, index) {
       check(!!JSON.parse(src.saveState()).migrations[key], "saveState remembers the mapping (" + key + ")");
       const oldChapter = "https://manhuafast.com/manga/" + slug + c0.url.split("/").slice(-2).join("/");
       const oldDet = src.getContentDetails(oldChapter);
-      check(parseReader((oldDet.content.match(/href="([^"]+)"/) || [])[1] || "").q.get("o") === c0.url,
+      check(parseReader((oldDet.content.match(/href="([^"]+)"/) || [])[1] || "").url === c0.url,
         "old ManhuaFast chapter " + oldChapter + " is read from " + name);
       try {
         src.getChannelContents("https://manhuafast.com/manga/no-such-manga-xyz-123/", "MIXED", "CHRONOLOGICAL", [], null);
@@ -294,7 +302,23 @@ async function checkReaderPages() {
     await pg.mouse.click(200, 100); await pg.waitForTimeout(900);
     const y3 = await pg.evaluate(() => scrollY);
     check(y2 > y1 && y3 < y2, "tap again scrolls further (" + y2 + "), tap on the top part scrolls back (" + y3 + ")");
-    check(info.nextHidden && info.prev.indexOf("reader.html#") >= 0, "'Next' hidden on newest chapter, 'Previous' links to the reader");
+    check(info.nextHidden && info.prev.indexOf("reader.html#") >= 0, "'Next' hidden on newest chapter, 'Previous' stays in the reader");
+    // Previous/next only change the hash: the page must redraw for the other chapter
+    await pg.evaluate(() => scrollTo(0, 1500));
+    await pg.click("#prev");
+    await pg.waitForFunction((t) => document.getElementById("title").textContent !== t, info.title, { timeout: 10000 }).catch(() => {});
+    const after = await pg.evaluate(() => ({ title: document.getElementById("title").textContent, y: scrollY,
+      imgs: document.querySelectorAll("#pages img").length, next: document.getElementById("next").hidden ? "" : document.getElementById("next").href }));
+    check(after.title !== info.title && after.imgs > 0 && after.y === 0,
+      "'Previous' opens \"" + after.title + "\" (" + after.imgs + " pages, back at the top)");
+    check(after.next.indexOf("reader.html#") >= 0, "…and its 'Next' stays in the reader");
+    await pg.click("#next");
+    await pg.waitForFunction((t) => document.getElementById("title").textContent === t, info.title, { timeout: 10000 }).catch(() => {});
+    check(await pg.evaluate(() => document.getElementById("title").textContent) === info.title, "'Next' returns to \"" + info.title + "\"");
+    // Step back to the oldest listed chapter: its "Previous" is the site page before it
+    for (let k = 1; k < rc.count; k++) { await pg.click("#prev"); await pg.waitForTimeout(300); }
+    const last = await pg.evaluate(() => ({ title: document.getElementById("title").textContent, prev: document.getElementById("prev").href }));
+    check(last.prev === rc.older, "oldest listed chapter \"" + last.title + "\": 'Previous' goes to the site (" + last.prev + ")");
     await pg.close();
   }
   await browser.close();

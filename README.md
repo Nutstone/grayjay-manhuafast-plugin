@@ -25,6 +25,18 @@ Subscriptions follow the selected provider: a manga you subscribed to on one
 site is looked up on the selected one (same name, then search). If it isn't
 there, it keeps loading from its original site.
 
+## Reading chapters
+
+Plugin settings → **Open chapters**:
+
+- **In-app reader** (default): tapping a chapter in Subscriptions or on a manga page
+  opens it inside Grayjay. The newest 3 chapters of each manga open in
+  [`reader.html`](reader.html): all pages stacked, tap the lower part of the screen
+  to scroll down, the top part to scroll up, next/previous chapter at the bottom.
+  Older chapters open the site's own page. Grayjay draws these items with a
+  "missing plugin" overlay in the feed; tapping them still works.
+- **Post (external browser)**: the previous style; the chapter link opens your browser.
+
 ## Cloudflare
 
 When a site answers with a Cloudflare check, Grayjay shows **"Captcha required"**.

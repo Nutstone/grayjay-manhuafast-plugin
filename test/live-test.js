@@ -28,6 +28,7 @@ const DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, l
 // ---------- minimal Grayjay runtime ----------
 
 const sentUserAgents = new Set();
+let requestCount = 0;
 
 function syncRequest(method, url, body, headers) {
   const args = ["-s", "-L", "--max-time", "30", "-X", method, "-w", "\n__STATUS__%{http_code}", "-o", "-"];
@@ -60,21 +61,29 @@ function makeRuntime(logs) {
   class PlatformPost { constructor(o) { Object.assign(this, o); this.plugin_type = "PlatformPost"; this.contentType = 2; } }
   class PlatformPostDetails extends PlatformPost { constructor(o) { super(o); this.plugin_type = "PlatformPostDetails"; } }
   class PlatformChannel { constructor(o) { Object.assign(this, o); this.plugin_type = "PlatformChannel"; } }
+  class Thumbnails { constructor(t) { this.sources = t ?? []; } }
+  class Thumbnail { constructor(url, quality) { this.url = url ?? ""; this.quality = quality ?? 0; } }
+  class PlatformNestedMediaContent {
+    constructor(o) {
+      Object.assign(this, o); this.contentType = 11; this.plugin_type = "PlatformNestedMediaContent";
+      this.contentThumbnails = o.contentThumbnails ?? new Thumbnails();
+    }
+  }
   class ContentPager { constructor(results, hasMore, context) { Object.assign(this, { results, hasMore, context }); } }
   class ChannelPager extends ContentPager {}
   const parser = new DOMParser();
   const ctx = {
     source: {},
     http: {
-      GET: (url, headers) => { sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("GET", url, null, headers); },
-      POST: (url, body, headers) => { sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("POST", url, body, headers); },
+      GET: (url, headers) => { requestCount++; sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("GET", url, null, headers); },
+      POST: (url, body, headers) => { requestCount++; sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("POST", url, body, headers); },
     },
     domParser: { parseFromString: (html) => parser.parseFromString(html, "text/html") },
     log: (m) => logs.push(String(m)),
     console: { log: (m) => logs.push(String(m)) },
     Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" }, Text: { HTML: 1 } },
     ScriptException, CaptchaRequiredException, PlatformID, PlatformAuthorLink, PlatformPost, PlatformPostDetails,
-    PlatformChannel, ContentPager, ChannelPager,
+    PlatformChannel, ContentPager, ChannelPager, Thumbnails, Thumbnail, PlatformNestedMediaContent,
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(SCRIPT, "utf8"), ctx, { filename: "ManhuaFastScript.js" });
@@ -88,6 +97,15 @@ function check(cond, msg) {
   if (cond) console.log("    ok   " + msg);
   else { failures++; console.log("    FAIL " + msg); }
   return cond;
+}
+
+const READER_FILE = path.join(__dirname, "..", "reader.html");
+const readerChecks = []; // reader URLs to open in a real browser at the end
+
+function parseReader(link) {
+  const q = new URLSearchParams(link.split("#")[1] || "");
+  const prefix = q.get("p") || "";
+  return { q, images: (q.get("i") || "").split("|").filter(Boolean).map((x) => prefix + x) };
 }
 
 function runProvider(name, index) {
@@ -144,20 +162,43 @@ function runProvider(name, index) {
     check(!!ch.thumbnail, "getChannel thumbnail: " + ch.thumbnail);
     check(ch.url === mangaUrl, "getChannel keeps the subscribed URL");
 
-    // 4. Chapters (ajax/chapters POST)
-    const contents = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null);
-    const chapters = contents.results;
-    check(chapters.length > 0, "getChannelContents returned " + chapters.length + " chapters");
-    const c0 = chapters[0];
+    // 4. Chapters, "Post" mode (previous behaviour): PlatformPostDetails with a link
+    src.enable({ id: CONFIG.id }, { provider: String(index), chapterStyle: "1" }, null);
+    const postItems = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null).results;
+    check(postItems.length > 0 && postItems.every((c) => c.plugin_type === "PlatformPostDetails"),
+      "post mode: " + postItems.length + " PlatformPostDetails chapters");
+    const c0 = postItems[0];
     check(c0 && c0.url.indexOf(mangaUrl) === 0, "newest chapter: " + (c0 && c0.name) + " -> " + (c0 && c0.url));
     check(c0 && c0.datetime > 0, "chapter has a release time (" + (c0 && new Date(c0.datetime * 1000).toISOString()) + ")");
     check(c0 && c0.content.indexOf('href="' + c0.url + '"') >= 0, "chapter body links to the chapter");
 
-    // 5. The chapter link actually opens a page with the chapter images
+    // 5. Chapters, "In-app reader" mode (default): nested items opening reader.html
+    src.enable({ id: CONFIG.id }, { provider: String(index) }, null);
+    const chapters = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null).results;
+    check(chapters.length === postItems.length && chapters.every((c) => c.contentType === 11),
+      "reader mode (default): " + chapters.length + " nested chapters");
+    const readerBase = vm.runInContext("READER_URL", rt);
+    const prefetch = vm.runInContext("READER_PREFETCH", rt);
     const page = syncRequest("GET", c0.url, null, { Referer: base + "/" });
     const pageDoc = new DOMParser().parseFromString(page.body, "text/html");
-    const imgs = pageDoc.querySelectorAll(".reading-content img").length;
-    check(page.code === 200 && imgs > 0, "chapter page loads: HTTP " + page.code + ", " + imgs + " page images");
+    const siteImgs = pageDoc.querySelectorAll(".reading-content img").length;
+    const r0 = parseReader(chapters[0].contentUrl);
+    check(chapters[0].contentUrl.indexOf(readerBase + "#") === 0 && r0.images.length === siteImgs && siteImgs > 0,
+      "newest chapter opens the reader with all " + r0.images.length + " pages (site page has " + siteImgs + ")");
+    check(r0.images.every((u) => /^https:\/\/\S+$/.test(u)), "page URLs are clean absolute URLs (" + r0.images[0] + ")");
+    check(chapters[0].contentUrl.length < 20000, "reader link length " + chapters[0].contentUrl.length + " chars");
+    check(!r0.q.get("n") && (r0.q.get("v") || "").indexOf(readerBase) === 0,
+      "newest chapter: no 'next', 'previous' opens the reader for " + chapters[1].name);
+    check(chapters.slice(0, prefetch).every((c) => c.contentUrl.indexOf(readerBase) === 0),
+      "newest " + prefetch + " chapters open the reader");
+    check(chapters.length <= prefetch || chapters[prefetch].contentUrl === chapters[prefetch].url,
+      "older chapters open the site's page (" + (chapters[prefetch] ? chapters[prefetch].contentUrl : "-") + ")");
+    check(chapters[0].contentThumbnails.sources.length === 1, "nested item shows the manga cover");
+    check(!!JSON.parse(src.saveState()).images[c0.url], "page list cached in saveState");
+    const reqBefore = requestCount;
+    src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null);
+    check(requestCount - reqBefore <= 2, "refresh reuses cached page lists (" + (requestCount - reqBefore) + " requests)");
+    readerChecks.push({ name, link: chapters[0].contentUrl, pages: r0.images.length });
 
     // 6. Search finds the same manga
     const query = ch.name.split(/\s+/).slice(0, 3).join(" ");
@@ -191,6 +232,44 @@ names.forEach((n, i) => {
   summary[n] = runProvider(n, i);
 });
 
+async function checkReaderPages() {
+  if (readerChecks.length === 0) return;
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { console.log("\n(playwright not installed: reader page not checked)"); return; }
+  const browser = await chromium.launch();
+  for (const rc of readerChecks) {
+    console.log("\n=== reader.html (" + rc.name + ") ===");
+    // Same page as on GitHub Pages, loaded from this checkout with the plugin's hash
+    const local = "file://" + READER_FILE + "#" + rc.link.split("#")[1];
+    const pg = await browser.newPage({ viewport: { width: 412, height: 860 } });
+    await pg.goto(local);
+    await pg.waitForFunction(() => document.querySelectorAll("#pages img.loaded").length >= 2, null, { timeout: 30000 }).catch(() => {});
+    const info = await pg.evaluate(() => ({
+      imgs: document.querySelectorAll("#pages img").length,
+      loaded: [...document.querySelectorAll("#pages img")].filter((i) => i.complete && i.naturalWidth > 0).length,
+      title: document.getElementById("title").textContent,
+      prev: document.getElementById("prev").href, nextHidden: document.getElementById("next").hidden,
+    }));
+    check(info.imgs === rc.pages, "shows " + info.imgs + " pages for \"" + info.title + "\"");
+    check(info.loaded >= 2, info.loaded + " pages loaded so far (rest load lazily while scrolling)");
+    const y0 = await pg.evaluate(() => scrollY);
+    await pg.mouse.click(200, 700); await pg.waitForTimeout(900);
+    const y1 = await pg.evaluate(() => scrollY);
+    check(y1 - y0 > 600, "tap on the lower part scrolls down (" + y0 + " -> " + y1 + ")");
+    await pg.mouse.click(200, 700); await pg.waitForTimeout(900);
+    const y2 = await pg.evaluate(() => scrollY);
+    await pg.mouse.click(200, 100); await pg.waitForTimeout(900);
+    const y3 = await pg.evaluate(() => scrollY);
+    check(y2 > y1 && y3 < y2, "tap again scrolls further (" + y2 + "), tap on the top part scrolls back (" + y3 + ")");
+    check(info.nextHidden && info.prev.indexOf("reader.html#") >= 0, "'Next' hidden on newest chapter, 'Previous' links to the reader");
+    await pg.close();
+  }
+  await browser.close();
+}
+
+(async () => {
+await checkReaderPages();
+
 console.log("\n=== User-Agent ===");
 check(sentUserAgents.size === 1 && sentUserAgents.has(CONFIG.captcha.userAgent),
   "every plugin request sent the captcha User-Agent (" + [...sentUserAgents].join(" | ") + ")");
@@ -201,3 +280,4 @@ const tested = Object.values(summary).filter((s) => s !== "down").length;
 if (tested === 0) { console.log("No provider was reachable from this network — nothing tested."); process.exit(2); }
 console.log(failures === 0 ? "ALL CHECKS PASSED" : failures + " CHECK(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);
+})();

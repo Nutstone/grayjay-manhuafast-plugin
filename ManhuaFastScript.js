@@ -68,6 +68,32 @@ var activeProvider = PROVIDERS[DEFAULT_PROVIDER_INDEX];
 // Lets subscriptions made on one site keep working on the other.
 var migrationCache = {};
 
+// ===========================
+// In-app reader
+//
+// Grayjay's Subscriptions feed only shows video and post items, and a link in
+// a post opens outside the app. A "nested" item whose link no plugin claims
+// opens in Grayjay's in-app browser instead (from Subscriptions and from the
+// manga page), so in reader mode each chapter is a PlatformNestedMediaContent
+// whose link is reader.html (hosted next to this script) with the chapter's
+// image list in the URL hash. reader.html stacks the pages and adds
+// tap-to-scroll. The sites can't be fetched from reader.html (no CORS), so the
+// plugin supplies the images: for the newest READER_PREFETCH chapters of each
+// manga, cached per chapter. Older chapters open the site's own page.
+// ===========================
+
+const READER_URL = "https://nutstone.github.io/grayjay-manhuafast-plugin/reader.html";
+const READER_PREFETCH = 3;
+const IMAGE_CACHE_LIMIT = 300;
+
+const CHAPTER_STYLE_READER = 0;
+const CHAPTER_STYLE_POST = 1;
+var chapterStyle = CHAPTER_STYLE_READER;
+
+// chapter URL -> [image URLs]; insertion-ordered for trimming
+var imageCache = {};
+var imageCacheOrder = [];
+
 function logContentItem(prefix, item) {
   try {
     var pid = item && item.id ? item.id : null;
@@ -348,7 +374,15 @@ source.enable = function (conf, settings, savedState) {
   }
   activeProvider = PROVIDERS[idx];
 
+  chapterStyle = CHAPTER_STYLE_READER;
+  if (settings && settings.chapterStyle !== undefined && settings.chapterStyle !== null && settings.chapterStyle !== "") {
+    var style = parseInt(settings.chapterStyle);
+    if (style === CHAPTER_STYLE_POST) chapterStyle = CHAPTER_STYLE_POST;
+  }
+
   migrationCache = {};
+  imageCache = {};
+  imageCacheOrder = [];
   if (savedState) {
     try {
       var st = JSON.parse(savedState);
@@ -357,12 +391,16 @@ source.enable = function (conf, settings, savedState) {
           if (st.migrations[k]) migrationCache[k] = st.migrations[k];
         }
       }
+      if (st && st.images) {
+        for (var c in st.images) rememberImages(c, st.images[c]);
+      }
     } catch (e) {
       log("enable: could not restore saved state: " + errMsg(e));
     }
   }
 
-  log("Plugin enabled — provider: " + activeProvider.name + " (" + activeProvider.baseUrl + ")");
+  log("Plugin enabled — provider: " + activeProvider.name + " (" + activeProvider.baseUrl + ")" +
+    " chapters: " + (chapterStyle === CHAPTER_STYLE_READER ? "in-app reader" : "posts"));
 };
 
 source.saveState = function () {
@@ -370,7 +408,9 @@ source.saveState = function () {
   for (var k in migrationCache) {
     if (migrationCache[k]) found[k] = migrationCache[k];
   }
-  return JSON.stringify({ migrations: found });
+  var images = {};
+  imageCacheOrder.forEach(function (c) { if (imageCache[c]) images[c] = imageCache[c]; });
+  return JSON.stringify({ migrations: found, images: images });
 };
 
 // ===========================
@@ -717,6 +757,76 @@ function loadChapterItems(mangaUrl, mangaDoc, context) {
   throw new ScriptException("[" + PLATFORM + "] NO CHAPTERS FOUND in " + context);
 }
 
+function rememberImages(chapterUrl, images) {
+  if (!images || !images.length) return;
+  if (!imageCache[chapterUrl]) imageCacheOrder.push(chapterUrl);
+  imageCache[chapterUrl] = images;
+  while (imageCacheOrder.length > IMAGE_CACHE_LIMIT) delete imageCache[imageCacheOrder.shift()];
+}
+
+// Page image URLs of a chapter (cached). Returns [] when they can't be read.
+function chapterImages(chapterUrl) {
+  if (imageCache[chapterUrl]) return imageCache[chapterUrl];
+  try {
+    var doc = parseHTML(requestGET(chapterUrl).body, chapterUrl);
+    var imgs = doc.querySelectorAll(".reading-content img");
+    var list = [];
+    for (var i = 0; imgs && i < imgs.length; i++) {
+      var src = imageSrc(imgs[i]);
+      if (src && /^https?:\/\//.test(src)) list.push(src);
+    }
+    log("chapterImages " + chapterUrl + " -> " + list.length + " pages");
+    rememberImages(chapterUrl, list);
+    return list;
+  } catch (e) {
+    if (isCaptchaError(e)) throw e;
+    log("chapterImages " + chapterUrl + " failed: " + errMsg(e));
+    return [];
+  }
+}
+
+function commonPrefix(list) {
+  if (!list.length) return "";
+  var prefix = list[0];
+  for (var i = 1; i < list.length && prefix; i++) {
+    while (list[i].indexOf(prefix) !== 0) prefix = prefix.substring(0, prefix.length - 1);
+  }
+  return prefix.substring(0, prefix.lastIndexOf("/") + 1);
+}
+
+function readerUrl(ch, mangaTitle, nextLink, prevLink) {
+  var prefix = commonPrefix(ch.images);
+  var parts = [
+    "t=" + encodeURIComponent(ch.name),
+    "m=" + encodeURIComponent(mangaTitle),
+    "o=" + encodeURIComponent(ch.url),
+    "p=" + encodeURIComponent(prefix),
+    "i=" + ch.images.map(function (u) { return encodeURIComponent(u.substring(prefix.length)); }).join("|"),
+  ];
+  if (nextLink) parts.push("n=" + encodeURIComponent(nextLink));
+  if (prevLink) parts.push("v=" + encodeURIComponent(prevLink));
+  return READER_URL + "#" + parts.join("&");
+}
+
+// Chapter list (newest first) from the ajax/inline chapter markup.
+function parseChapters(listItems, context) {
+  var chapters = [];
+  listItems.forEach(function (li, index) {
+    try {
+      var a = requireElement(li, "a", "chapter[" + index + "]");
+      var iEl = li.querySelector(".chapter-release-date i") || li.querySelector("i");
+      chapters.push({
+        name: requireText(a, "chapter[" + index + "] text"),
+        url: toPrimaryUrl(requireAttr(a, "href", "chapter[" + index + "] href")),
+        time: iEl ? extractTimestamp(requireText(iEl, "chapter[" + index + "] date")) : 0,
+      });
+    } catch (e) {
+      log(context + " item[" + index + "] skipped: " + errMsg(e));
+    }
+  });
+  return chapters;
+}
+
 source.getChannelContents = function (url, type, order, filters, continuationToken) {
   var originalUrl = toPrimaryUrl(asUrl(url));
   log("getChannelContents url=" + originalUrl);
@@ -733,41 +843,74 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
   var listItems = loadChapterItems(page.url, mangaDoc, ctx);
   log(ctx + " chapter count=" + listItems.length);
 
+  var chapters = parseChapters(listItems, ctx);
+  var thumbs = new Thumbnails(header.thumb ? [new Thumbnail(header.thumb, 0)] : []);
   var posts = [];
 
-  listItems.forEach(function (li, index) {
-    try {
-      var a = requireElement(li, "a", "chapter[" + index + "]");
-      var chapterName = requireText(a, "chapter[" + index + "] text");
-      var chapterLink = toPrimaryUrl(requireAttr(a, "href", "chapter[" + index + "] href"));
+  if (chapterStyle === CHAPTER_STYLE_READER) {
+    // Image lists for the newest chapters (cached, so a refresh only fetches new ones)
+    for (var n = 0; n < chapters.length && n < READER_PREFETCH; n++) {
+      chapters[n].images = chapterImages(chapters[n].url);
+    }
+    // List is newest first: chapters[i - 1] is the next (newer) chapter.
+    // Step 1: base reader links, next/previous pointing at the sites' pages.
+    chapters.forEach(function (ch, i) {
+      if (ch.images && ch.images.length > 0) {
+        ch.baseLink = readerUrl(ch, header.title,
+          i > 0 ? chapters[i - 1].url : null,
+          i + 1 < chapters.length ? chapters[i + 1].url : null);
+      }
+    });
+    // Step 2: final links, next/previous pointing at the neighbours' readers where they exist.
+    chapters.forEach(function (ch, i) {
+      if (!ch.baseLink) { ch.link = ch.url; return; }
+      var newer = i > 0 ? chapters[i - 1] : null;
+      var older = i + 1 < chapters.length ? chapters[i + 1] : null;
+      ch.link = readerUrl(ch, header.title,
+        newer ? newer.baseLink || newer.url : null,
+        older ? older.baseLink || older.url : null);
+    });
+  } else {
+    chapters.forEach(function (ch) { ch.link = ch.url; });
+  }
 
-      var iEl = li.querySelector(".chapter-release-date i") || li.querySelector("i");
-      var postedTime = iEl ? extractTimestamp(requireText(iEl, "chapter[" + index + "] date")) : 0;
+  chapters.forEach(function (ch, index) {
+    var postId = new PlatformID(PLATFORM, ch.url, config.id, PLATFORM_CLAIMTYPE);
+    var item;
 
-      var postId = new PlatformID(PLATFORM, chapterLink, config.id, PLATFORM_CLAIMTYPE);
-
-      var htmlBody =
-        '<div style="padding:12px;">' +
-        '<p><a href="' + chapterLink + '">Open chapter in browser</a></p>' +
-        '<p></p>' +
-        '</div>';
-
-      var postItem = new PlatformPostDetails({
+    if (chapterStyle === CHAPTER_STYLE_READER) {
+      // Opens ch.link in Grayjay's in-app browser (reader page or the chapter page)
+      item = new PlatformNestedMediaContent({
         id: postId,
         author: author,
-        name: chapterName,
-        datetime: postedTime,
-        url: chapterLink,
+        name: ch.name,
+        datetime: ch.time,
+        url: ch.url,
+        thumbnails: thumbs,
+        contentUrl: ch.link,
+        contentName: ch.name,
+        contentThumbnails: thumbs,
+      });
+    } else {
+      var htmlBody =
+        '<div style="padding:12px;">' +
+        '<p><a href="' + ch.url + '">Open chapter in browser</a></p>' +
+        '<p></p>' +
+        '</div>';
+      item = new PlatformPostDetails({
+        id: postId,
+        author: author,
+        name: ch.name,
+        datetime: ch.time,
+        url: ch.url,
         description: "",
         content: htmlBody,
         textType: Type.Text.HTML
       });
-
-      logContentItem(ctx + " item[" + index + "]", postItem);
-      posts.push(postItem);
-    } catch (e) {
-      log(ctx + " item[" + index + "] skipped: " + errMsg(e));
     }
+
+    logContentItem(ctx + " item[" + index + "]", item);
+    posts.push(item);
   });
 
   log(ctx + " returning count=" + posts.length);

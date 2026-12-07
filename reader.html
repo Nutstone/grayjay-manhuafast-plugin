@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Chapter</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #111; color: #ddd; font: 15px/1.4 system-ui, sans-serif; }
+  header, footer { padding: 12px 14px; }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; color: #fff; }
+  header p { margin: 2px 0 0; font-size: 13px; color: #999; }
+  #pages img { display: block; width: 100%; height: auto; min-height: 40vh; background: #1b1b1b; }
+  #pages img.loaded { min-height: 0; }
+  nav { display: flex; gap: 10px; }
+  nav a { flex: 1; padding: 12px; text-align: center; border-radius: 8px; background: #2a2a2a; color: #fff; text-decoration: none; }
+  nav a.primary { background: #2563eb; }
+  nav a[hidden] { display: none; }
+  footer .orig { display: block; margin-top: 14px; text-align: center; color: #888; font-size: 13px; }
+  #hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 6px 12px; border-radius: 14px;
+          background: rgba(0,0,0,.75); color: #fff; font-size: 13px; transition: opacity .6s; pointer-events: none; }
+  #pos { position: fixed; right: 8px; top: 8px; padding: 2px 8px; border-radius: 10px; background: rgba(0,0,0,.6);
+         color: #ccc; font-size: 12px; pointer-events: none; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><p id="manga"></p></header>
+<main id="pages"></main>
+<footer>
+  <nav><a id="prev">‹ Previous</a><a id="next" class="primary">Next chapter ›</a></nav>
+  <a id="orig" class="orig">Open the original page</a>
+</footer>
+<div id="hint">Tap lower part to scroll down · top part to scroll up</div>
+<div id="pos"></div>
+<script>
+// Reader for the Grayjay manhua plugin.
+// Everything comes from the URL hash, written by ManhuaFastScript.js:
+//   t = chapter title, m = manga title, o = original chapter page,
+//   p = common prefix of the image URLs, i = image URL suffixes ("|"-separated),
+//   n / v = next / previous chapter (reader link or original page)
+(function () {
+  var q = new URLSearchParams(location.hash.slice(1));
+  var orig = q.get("o") || "";
+  var prefix = q.get("p") || "";
+  var images = (q.get("i") || "").split("|").filter(Boolean).map(function (s) { return prefix + s; });
+
+  // Nothing to show: go to the chapter page itself (still inside Grayjay's browser)
+  if (images.length === 0) { if (orig) location.replace(orig); return; }
+
+  document.title = q.get("t") || "Chapter";
+  document.getElementById("title").textContent = q.get("t") || "";
+  document.getElementById("manga").textContent = q.get("m") || "";
+
+  function setLink(id, href) {
+    var a = document.getElementById(id);
+    if (href) a.href = href; else a.hidden = true;
+  }
+  setLink("next", q.get("n"));
+  setLink("prev", q.get("v"));
+  setLink("orig", orig);
+
+  var pages = document.getElementById("pages");
+  images.forEach(function (src, idx) {
+    var img = document.createElement("img");
+    img.alt = "Page " + (idx + 1);
+    img.referrerPolicy = "no-referrer";
+    img.decoding = "async";
+    if (idx > 2) img.loading = "lazy";
+    img.onload = function () { img.classList.add("loaded"); };
+    img.src = src;
+    pages.appendChild(img);
+  });
+
+  // Tap-to-scroll: top 30% of the screen scrolls up, the rest scrolls down.
+  var STEP = 0.85;
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("a, button")) return;
+    var h = window.innerHeight;
+    var dir = e.clientY < h * 0.3 ? -1 : 1;
+    window.scrollBy({ top: dir * h * STEP, behavior: "smooth" });
+  });
+
+  var pos = document.getElementById("pos");
+  function updatePos() {
+    var imgs = pages.children, mid = window.innerHeight / 2, current = 0;
+    for (var k = 0; k < imgs.length; k++) {
+      if (imgs[k].getBoundingClientRect().top <= mid) current = k + 1;
+    }
+    pos.textContent = (current || 1) + " / " + imgs.length;
+  }
+  window.addEventListener("scroll", updatePos, { passive: true });
+  updatePos();
+
+  setTimeout(function () { document.getElementById("hint").style.opacity = "0"; }, 2500);
+})();
+</script>
+</body>
+</html>

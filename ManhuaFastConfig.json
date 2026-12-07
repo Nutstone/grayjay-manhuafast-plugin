@@ -1,12 +1,12 @@
 {
 	"name": "ManhuaFast",
-	"description": "Viewer for manhua sites (ManhuaFast / ManhuaUS)",
+	"description": "Viewer for Madara manhua sites (ManhuaFast / ManhuaUS / ManhuaPlus)",
 	"author": "nuthug",
 	"authorUrl": "https://raw.githubusercontent.com/Nutstone/",
 	"sourceUrl": "https://nutstone.github.io/grayjay-manhuafast-plugin/ManhuaFastConfig.json",
 	"repositoryUrl": "https://nutstone.github.io/grayjay-manhuafast-plugin/",
 	"scriptUrl": "./ManhuaFastScript.js",
-	"version": 7,
+	"version": 8,
 
 	"iconUrl": "./d7dfe5ef-4332-4ffa-b890-1b703d22ca0d.png",
 	"id": "cd1dff4b-89d3-4326-8c8c-930da64cec5c",
@@ -22,17 +22,19 @@
 		"manhuafast.net",
 		"www.manhuafast.net",
 		"manhuaus.com",
-		"www.manhuaus.com"
+		"www.manhuaus.com",
+		"manhuaplus.com",
+		"www.manhuaplus.com"
 	],
 
 	"settings": [
 		{
 			"variable": "provider",
 			"name": "Provider",
-			"description": "Which site to use. Subscriptions follow this choice: each manga is looked up on the selected site (same name first, then by search) and falls back to its original site if not found there.",
+			"description": "Site to load from. Subscriptions follow this choice: each manga is looked up on the selected site (same name first, then search) and falls back to its original site if it isn't there.",
 			"type": "Dropdown",
-			"default": "0",
-			"options": ["ManhuaFast", "ManhuaUS"]
+			"default": "2",
+			"options": ["ManhuaFast", "ManhuaUS", "ManhuaPlus"]
 		}
 	]
 }

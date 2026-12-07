@@ -1,15 +1,16 @@
 const PLATFORM = "ManhuaFast";
 const PLATFORM_CLAIMTYPE = 2;
 
-// ============================================================
+// ===========================
 // Providers
 //
-// Both sites run the WordPress "Madara" theme, so they share the
-// same markup (.page-item-detail, .post-title a, li.wp-manga-chapter)
-// and the same POST <mangaUrl>/ajax/chapters/ endpoint.
+// Both sites run the WordPress "Madara" theme, so they share the same
+// markup (.page-item-detail, .post-title a, li.wp-manga-chapter) and the
+// same POST <mangaUrl>ajax/chapters/ endpoint.
+//
 // The order here MUST match the "Provider" dropdown options in
-// ManhuaFastConfig.json (dropdown settings arrive as the option index).
-// ============================================================
+// ManhuaFastConfig.json (Grayjay passes a dropdown as the option index).
+// ===========================
 
 const PROVIDERS = [
   {
@@ -18,7 +19,6 @@ const PROVIDERS = [
     baseUrl: "https://manhuafast.com",
     fallbackUrl: "https://manhuafast.net",
     hosts: ["manhuafast.com", "www.manhuafast.com", "manhuafast.net", "www.manhuafast.net"],
-    homePath: "/",
   },
   {
     key: "manhuaus",
@@ -26,85 +26,90 @@ const PROVIDERS = [
     baseUrl: "https://manhuaus.com",
     fallbackUrl: null,
     hosts: ["manhuaus.com", "www.manhuaus.com"],
-    // Madara archive page sorted by latest chapter — same .page-item-detail
-    // grid as the front page, but a layout every Madara site guarantees.
-    homePath: "/manga/?m_orderby=latest",
+  },
+  {
+    key: "manhuaplus",
+    name: "ManhuaPlus",
+    baseUrl: "https://manhuaplus.com",
+    fallbackUrl: null,
+    hosts: ["manhuaplus.com", "www.manhuaplus.com"],
   },
 ];
 
-function allHostsPattern() {
+const DEFAULT_PROVIDER_INDEX = 2; // ManhuaPlus: ManhuaFast is down, ManhuaUS sits behind a Cloudflare challenge
+
+// Pages tried (in order) for the home feed. The front page is what the
+// plugin has always used; the archive page is the same .page-item-detail
+// grid and exists on every Madara site.
+const HOME_PATHS = ["/", "/manga/?m_orderby=latest"];
+
+function hostPattern() {
   var hosts = [];
   PROVIDERS.forEach(function (p) {
-    p.hosts.forEach(function (h) {
-      hosts.push(h.replace(/\./g, "\\."));
-    });
+    p.hosts.forEach(function (h) { hosts.push(h.replace(/\./g, "\\.")); });
   });
-  return "(" + hosts.join("|") + ")";
+  return "(?:" + hosts.join("|") + ")";
 }
 
-// /manga/<slug>/
-const REGEX_CHANNEL_URL = new RegExp("^https?:\\/\\/" + allHostsPattern() + "\\/manga\\/([^\\/]+)\\/?$");
+const REGEX_CHANNEL_URL = new RegExp("^https?:\\/\\/" + hostPattern() + "\\/manga\\/([^\\/?#]+)\\/?$");
+const REGEX_HUMAN_AGO = /([0-9]+) (second|seconds|min|mins|hour|hours|day|days|week|weeks|month|months|year|years) ago/;
 
-// /manga/<slug>/<chapter>/ (+ optional ?query or #hash)
-const REGEX_CHAPTER_URL = new RegExp(
-  "^https?:\\/\\/" + allHostsPattern() + "\\/manga\\/[^\\/]+\\/[^\\/]+\\/?(?:[?#].*)?$"
-);
+const config = {};
 
-const REGEX_HUMAN_AGO = new RegExp(
-  "([0-9]+) (second|seconds|min|mins|hour|hours|day|days|week|weeks|month|months|year|years) ago"
-);
+var activeProvider = PROVIDERS[DEFAULT_PROVIDER_INDEX];
 
-const DEFAULT_HEADERS = {
-  "User-Agent":
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-  "Accept-Language": "en-US,en;q=0.5",
-};
+// "<providerKey>|<slug>" -> slug of that manga on the provider ("" = not found).
+// Lets subscriptions made on one site keep working on the other.
+var migrationCache = {};
 
-const ORDER_OLDEST = "oldest";
-
-const config = {
-  id: undefined, // plugin id
-};
-
-var _activeProvider = PROVIDERS[0];
-
-// "<providerKey>|<mangaSlug>" -> slug of the same manga on that provider
-// ("" = lookup failed; kept in memory for the session so we don't re-search
-// on every refresh, but never persisted).
-var _migrationCache = {};
-
-function getActiveProvider() {
-  return _activeProvider || PROVIDERS[0];
+function logContentItem(prefix, item) {
+  try {
+    var pid = item && item.id ? item.id : null;
+    var idValue = pid && pid.value ? pid.value : "(no id.value)";
+    var ptype = item && item.plugin_type ? item.plugin_type : "(no plugin_type)";
+    var ctype = (item && item.contentType !== undefined) ? item.contentType : "(no contentType)";
+    log(prefix + " plugin_type=" + ptype + " contentType=" + ctype + " id=" + idValue + " url=" + (item ? item.url : ""));
+  } catch (e) {
+    log(prefix + " (failed to inspect item): " + e);
+  }
 }
 
-// Resolve which provider a URL belongs to (by host), regardless of the
-// currently selected provider — so subscriptions to either site keep
-// working after switching the dropdown.
-function getProviderForUrl(url) {
-  if (!url) return null;
+function errMsg(e) {
+  return e && e.message ? e.message : String(e);
+}
+
+// Provider a URL belongs to (by host), or null for foreign URLs.
+function providerForUrl(url) {
+  var m = /^https?:\/\/([^\/?#]+)/.exec(url || "");
+  if (!m) return null;
+  var host = m[1].toLowerCase();
   for (var i = 0; i < PROVIDERS.length; i++) {
-    var p = PROVIDERS[i];
-    for (var j = 0; j < p.hosts.length; j++) {
-      var h = p.hosts[j];
-      if (url.indexOf("https://" + h + "/") === 0 || url === "https://" + h ||
-          url.indexOf("http://" + h + "/") === 0 || url === "http://" + h) {
-        return p;
-      }
-    }
+    if (PROVIDERS[i].hosts.indexOf(host) >= 0) return PROVIDERS[i];
   }
   return null;
 }
 
-// ============================================================
-// HTTP (primary -> fallback, per provider)
-// ============================================================
+// ===========================
+// HTTP
+// ===========================
 
-function getFallbackUrl(url, provider) {
-  if (provider && provider.fallbackUrl && url && url.indexOf(provider.baseUrl) === 0) {
-    return url.replace(provider.baseUrl, provider.fallbackUrl);
+function getFallbackUrl(url) {
+  var p = providerForUrl(url);
+  if (p && p.fallbackUrl && url.indexOf(p.baseUrl) === 0) {
+    return p.fallbackUrl + url.substring(p.baseUrl.length);
   }
   return null;
+}
+
+function originOf(url) {
+  var m = /^(https?:\/\/[^\/?#]+)/.exec(url || "");
+  return m ? m[1] : activeProvider.baseUrl;
+}
+
+function isCloudflareChallenge(response) {
+  if (!response || !response.body) return false;
+  if (response.code !== 403 && response.code !== 503) return false;
+  return response.body.indexOf("Just a moment") >= 0 || response.body.indexOf("challenge-platform") >= 0;
 }
 
 function isUsableResponse(response) {
@@ -114,126 +119,74 @@ function isUsableResponse(response) {
   return true;
 }
 
-function refererFor(url, provider) {
-  if (provider && provider.fallbackUrl && url.indexOf(provider.fallbackUrl) === 0) {
-    return provider.fallbackUrl + "/";
+function describeFailure(response) {
+  if (!response) return "no response";
+  if (isCloudflareChallenge(response)) return "HTTP " + response.code + " (blocked by a Cloudflare challenge — choose another Provider in the plugin settings)";
+  return "HTTP " + response.code;
+}
+
+function doRequest(method, url, postBody, headers) {
+  if (method === "POST") return http.POST(url, postBody || "", headers, false);
+  return http.GET(url, headers, false);
+}
+
+// One request with primary -> fallback domain retry (ManhuaFast .com -> .net).
+function request(method, url, postBody, extraHeaders) {
+  var headers = Object.assign({}, extraHeaders || {});
+  headers["Referer"] = originOf(url) + "/";
+
+  log("HTTP " + method + " -> " + url);
+  var response = null;
+  var error = null;
+
+  try {
+    response = doRequest(method, url, postBody, headers);
+    log("HTTP " + method + " primary code=" + (response ? response.code : "null") + " bodyLen=" + (response && response.body ? response.body.length : 0));
+  } catch (e) {
+    error = e;
+    log("HTTP " + method + " primary exception: " + errMsg(e));
+    response = null;
   }
-  return (provider ? provider.baseUrl : getActiveProvider().baseUrl) + "/";
+
+  if (isUsableResponse(response)) return response;
+
+  var fallbackUrl = getFallbackUrl(url);
+  if (!fallbackUrl) {
+    throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for " + url + " — " +
+      (response ? describeFailure(response) : (error ? errMsg(error) : "no response")));
+  }
+
+  log("HTTP " + method + " trying fallback -> " + fallbackUrl);
+  headers["Referer"] = originOf(fallbackUrl) + "/";
+
+  var fallbackResponse = null;
+  try {
+    fallbackResponse = doRequest(method, fallbackUrl, postBody, headers);
+    log("HTTP " + method + " fallback code=" + (fallbackResponse ? fallbackResponse.code : "null") + " bodyLen=" + (fallbackResponse && fallbackResponse.body ? fallbackResponse.body.length : 0));
+  } catch (e) {
+    throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for both " + url + " and " + fallbackUrl + ": " + errMsg(e));
+  }
+
+  if (isUsableResponse(fallbackResponse)) return fallbackResponse;
+
+  throw new ScriptException("[" + PLATFORM + "] HTTP " + method + " FAILED for both " + url + " and " + fallbackUrl + " — " + describeFailure(fallbackResponse));
 }
 
 function requestGET(url, extraHeaders) {
-  var provider = getProviderForUrl(url) || getActiveProvider();
-  var headers = Object.assign({}, DEFAULT_HEADERS, extraHeaders || {});
-  headers["Referer"] = refererFor(url, provider);
-
-  var response = null;
-
-  try {
-    response = http.GET(url, headers, false);
-  } catch (e) {
-    response = null;
-  }
-
-  if (isUsableResponse(response)) return response;
-
-  var fallbackUrl = getFallbackUrl(url, provider);
-  if (!fallbackUrl) {
-    throw new ScriptException(
-      "[" + provider.name + "] HTTP GET FAILED for " +
-        url +
-        " — HTTP " +
-        (response ? response.code : "null/error")
-    );
-  }
-
-  console.log("[" + provider.name + "] Primary request failed for " + url + " — trying fallback: " + fallbackUrl);
-  headers["Referer"] = refererFor(fallbackUrl, provider);
-
-  try {
-    response = http.GET(fallbackUrl, headers, false);
-  } catch (e) {
-    throw new ScriptException(
-      "[" + provider.name + "] HTTP GET FAILED for both " +
-        url +
-        " and " +
-        fallbackUrl +
-        ": " +
-        (e && e.message ? e.message : e)
-    );
-  }
-
-  if (isUsableResponse(response)) return response;
-
-  throw new ScriptException(
-    "[" + provider.name + "] HTTP GET FAILED for both " +
-      url +
-      " (primary) and " +
-      fallbackUrl +
-      " (fallback). Last HTTP code: " +
-      (response ? response.code : "null")
-  );
+  return request("GET", url, null, extraHeaders);
 }
 
 function requestPOST(url, postBody, extraHeaders) {
-  var provider = getProviderForUrl(url) || getActiveProvider();
-  var headers = Object.assign({}, DEFAULT_HEADERS, extraHeaders || {});
-  headers["Referer"] = refererFor(url, provider);
-
-  var response = null;
-
-  try {
-    response = http.POST(url, postBody || "", headers, false);
-  } catch (e) {
-    response = null;
-  }
-
-  if (isUsableResponse(response)) return response;
-
-  var fallbackUrl = getFallbackUrl(url, provider);
-  if (!fallbackUrl) {
-    throw new ScriptException(
-      "[" + provider.name + "] HTTP POST FAILED for " +
-        url +
-        " — HTTP " +
-        (response ? response.code : "null/error")
-    );
-  }
-
-  console.log("[" + provider.name + "] Primary POST failed for " + url + " — trying fallback: " + fallbackUrl);
-  headers["Referer"] = refererFor(fallbackUrl, provider);
-
-  try {
-    response = http.POST(fallbackUrl, postBody || "", headers, false);
-  } catch (e) {
-    throw new ScriptException(
-      "[" + provider.name + "] HTTP POST FAILED for both " +
-        url +
-        " and " +
-        fallbackUrl +
-        ": " +
-        (e && e.message ? e.message : e)
-    );
-  }
-
-  if (isUsableResponse(response)) return response;
-
-  throw new ScriptException(
-    "[" + provider.name + "] HTTP POST FAILED for both " +
-      url +
-      " (primary) and " +
-      fallbackUrl +
-      " (fallback). Last HTTP code: " +
-      (response ? response.code : "null")
-  );
+  return request("POST", url, postBody, extraHeaders);
 }
 
-// ============================================================
+// ===========================
 // DOM helpers
-// ============================================================
+// ===========================
 
 function parseHTML(html, url) {
   if (!html || typeof html !== "string" || html.trim().length === 0) {
-    throw new ScriptException("[" + PLATFORM + "] CANNOT PARSE: received empty/null HTML from " + url);
+    throw new ScriptException("[" + PLATFORM + "] CANNOT PARSE: empty/null HTML from " + url);
   }
   var doc = domParser.parseFromString(html, "text/html");
   if (!doc) throw new ScriptException("[" + PLATFORM + "] DOM PARSE RETURNED NULL for " + url);
@@ -241,20 +194,12 @@ function parseHTML(html, url) {
 }
 
 function requireElement(parent, selector, context) {
-  if (!parent) throw new ScriptException("[" + PLATFORM + "] PARENT NULL for selector '" + selector + "' in " + context);
+  if (!parent) throw new ScriptException("[" + PLATFORM + "] PARENT NULL for '" + selector + "' in " + context);
   var el = parent.querySelector(selector);
-  if (!el) throw new ScriptException("[" + PLATFORM + "] ELEMENT NOT FOUND: '" + selector + "' in " + context);
+  if (!el) throw new ScriptException("[" + PLATFORM + "] ELEMENT NOT FOUND '" + selector + "' in " + context);
   return el;
 }
 
-function requireElements(parent, selector, context) {
-  if (!parent) throw new ScriptException("[" + PLATFORM + "] PARENT NULL for selector '" + selector + "' in " + context);
-  var els = parent.querySelectorAll(selector);
-  if (!els || els.length === 0) throw new ScriptException("[" + PLATFORM + "] NO ELEMENTS FOUND: '" + selector + "' in " + context);
-  return els;
-}
-
-// First element matching any selector in the list, or null.
 function firstElement(parent, selectors) {
   if (!parent) return null;
   for (var i = 0; i < selectors.length; i++) {
@@ -265,185 +210,73 @@ function firstElement(parent, selectors) {
 }
 
 function requireText(element, context) {
-  if (!element) throw new ScriptException("[" + PLATFORM + "] NULL ELEMENT reading textContent in " + context);
+  if (!element) throw new ScriptException("[" + PLATFORM + "] NULL ELEMENT textContent in " + context);
   var text = element.textContent;
-  if (text === null || text === undefined) {
-    throw new ScriptException("[" + PLATFORM + "] textContent NULL/UNDEFINED in " + context);
-  }
+  if (text === null || text === undefined) throw new ScriptException("[" + PLATFORM + "] textContent null in " + context);
   return String(text).trim();
 }
 
 function requireAttr(element, attr, context) {
-  if (!element) throw new ScriptException("[" + PLATFORM + "] NULL ELEMENT reading attr '" + attr + "' in " + context);
+  if (!element) throw new ScriptException("[" + PLATFORM + "] NULL ELEMENT attr '" + attr + "' in " + context);
   var val = element.getAttribute(attr);
-  if (!val) throw new ScriptException("[" + PLATFORM + "] ATTRIBUTE '" + attr + "' MISSING/EMPTY in " + context);
+  if (!val) throw new ScriptException("[" + PLATFORM + "] ATTRIBUTE '" + attr + "' missing in " + context);
   return String(val).trim();
 }
 
-// Madara lazy-loads images via data-src, data-lazy-src or srcset
-// depending on the site's lazy-load plugin.
-function requireImageSrc(imgElement, context) {
-  if (!imgElement) throw new ScriptException("[" + PLATFORM + "] NULL IMG in " + context);
-
-  var dataSrc = imgElement.getAttribute("data-src");
-  if (dataSrc && dataSrc.trim().length > 0) return dataSrc.trim();
-
-  var dataLazy = imgElement.getAttribute("data-lazy-src");
-  if (dataLazy && dataLazy.trim().length > 0) return dataLazy.trim();
-
-  var srcset = imgElement.getAttribute("srcset");
+// Madara lazy-loads images via data-src, data-lazy-src or srcset depending
+// on the site's lazy-load plugin. Returns "" when there is no usable image.
+function imageSrc(imgElement) {
+  if (!imgElement) return "";
+  var attrs = ["data-src", "data-lazy-src", "src"];
+  for (var i = 0; i < attrs.length; i++) {
+    var v = imgElement.getAttribute(attrs[i]);
+    if (v && v.trim().length > 0 && v.trim().indexOf("data:") !== 0) return v.trim();
+  }
+  var srcset = imgElement.getAttribute("data-srcset") || imgElement.getAttribute("srcset");
   if (srcset && srcset.trim().length > 0) {
-    // "url1 100w, url2 200w" -> first URL
     var first = srcset.trim().split(",")[0].trim().split(/\s+/)[0];
-    if (first && first.length > 0) return first;
+    if (first) return first;
   }
-
-  var src = imgElement.getAttribute("src");
-  if (src && src.trim().length > 0) return src.trim();
-
-  throw new ScriptException("[" + PLATFORM + "] IMG HAS NO data-src/data-lazy-src/srcset/src in " + context);
+  return "";
 }
 
-// Normalize any known host (www./fallback domain) to that provider's
-// canonical baseUrl so IDs stay stable.
-function normalizeUrl(url) {
-  if (!url) return url;
-  for (var i = 0; i < PROVIDERS.length; i++) {
-    var p = PROVIDERS[i];
-    for (var j = 0; j < p.hosts.length; j++) {
-      var origin = "https://" + p.hosts[j];
-      if (url.indexOf(origin + "/") === 0 || url === origin) {
-        return p.baseUrl + url.substring(origin.length);
-      }
-      var originHttp = "http://" + p.hosts[j];
-      if (url.indexOf(originHttp + "/") === 0 || url === originHttp) {
-        return p.baseUrl + url.substring(originHttp.length);
-      }
-    }
-  }
-  return url;
+// Canonical form of a known-site URL: http -> https, www./fallback host ->
+// the provider's baseUrl. Keeps IDs stable whichever domain served a link.
+function toPrimaryUrl(url) {
+  if (!url || typeof url !== "string") return url;
+  var p = providerForUrl(url);
+  if (!p) return url;
+  var m = /^https?:\/\/[^\/?#]+(.*)$/.exec(url);
+  return p.baseUrl + (m ? m[1] : "");
 }
 
-// Accept string URL, PlatformID, or content object
 function asUrl(u) {
   if (!u) return "";
   if (typeof u === "string") return u;
   if (typeof u === "object" && typeof u.value === "string") return u.value; // PlatformID
-  if (typeof u === "object" && typeof u.url === "string") return u.url; // content object
+  if (typeof u === "object" && typeof u.url === "string") return u.url;     // content object
   return String(u);
 }
 
-// ============================================================
-// Subscription migration
-//
-// Subscriptions follow the selected provider: a sub added on site A is
-// resolved on the active site B by trying the same slug first, then a
-// title search. If the manga can't be found on B, the sub keeps loading
-// from A — so switching the dropdown never breaks anything.
-// ============================================================
-
-function getMangaSlug(url) {
+// Channel ID value: the part after /manga/ (e.g. "some-slug/"), exactly as
+// earlier versions produced it so existing subscriptions keep their identity.
+function channelIdValue(url, context) {
   var parts = url.split("/manga/");
+  if (parts.length < 2 || !parts[1]) throw new ScriptException("[" + PLATFORM + "] UNEXPECTED MANGA URL in " + context + ": " + url);
+  return parts[1];
+}
+
+function mangaSlug(url) {
+  var parts = (url || "").split("/manga/");
   if (parts.length < 2) return null;
-  var slug = parts[1].split("/")[0].split("?")[0].split("#")[0];
-  return slug || null;
+  return parts[1].split(/[\/?#]/)[0] || null;
 }
 
-function normalizeTitle(str) {
-  return String(str)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
+// ===========================
+// Time parsing
+// ===========================
 
-// Distinguishes a real manga page from a site's soft-404 page (which has
-// no .post-title block).
-function isMangaPage(doc) {
-  return firstElement(doc, [".post-title h1", ".post-title h3"]) !== null;
-}
-
-// Find the same manga on `provider`. Returns its manga URL there, or null.
-function resolveMangaOnProvider(provider, slug) {
-  var cacheKey = provider.key + "|" + slug;
-  if (_migrationCache[cacheKey] !== undefined) {
-    return _migrationCache[cacheKey] === ""
-      ? null
-      : provider.baseUrl + "/manga/" + _migrationCache[cacheKey] + "/";
-  }
-
-  // 1) Same slug — Madara aggregators usually share slugs for the same manga
-  try {
-    var directUrl = provider.baseUrl + "/manga/" + slug + "/";
-    var directResponse = requestGET(directUrl);
-    var directDoc = parseHTML(directResponse.body, directUrl);
-    if (isMangaPage(directDoc)) {
-      _migrationCache[cacheKey] = slug;
-      return directUrl;
-    }
-  } catch (e) {
-    // not there under the same slug — try search
-  }
-
-  // 2) Search by the slug's words and match by slug, then by title
-  var query = slug.replace(/-/g, " ");
-  try {
-    var searchUrl = provider.baseUrl + "/?s=" + encodeURIComponent(query) + "&post_type=wp-manga";
-    var searchResponse = requestGET(searchUrl);
-    var searchDoc = parseHTML(searchResponse.body, searchUrl);
-    var anchors = searchDoc.querySelectorAll(".post-title a");
-    var wanted = normalizeTitle(query);
-    var best = null;
-    var bestScore = 0;
-
-    if (anchors) {
-      anchors.forEach(function (a) {
-        var href = a.getAttribute("href");
-        if (!href) return;
-        var candSlug = getMangaSlug(normalizeUrl(href.trim()));
-        if (!candSlug) return;
-        var candTitle = normalizeTitle(a.textContent || "");
-        var score = 0;
-        if (candSlug === slug) score = 3;
-        else if (candTitle === wanted) score = 2;
-        else if (candTitle.length > 0 && (candTitle.indexOf(wanted) === 0 || wanted.indexOf(candTitle) === 0)) score = 1;
-        if (score > bestScore) {
-          bestScore = score;
-          best = candSlug;
-        }
-      });
-    }
-
-    if (best) {
-      console.log("[" + PLATFORM + "] Migrated '" + slug + "' -> '" + best + "' on " + provider.name);
-      _migrationCache[cacheKey] = best;
-      return provider.baseUrl + "/manga/" + best + "/";
-    }
-  } catch (e) {
-    // search failed — treat as not found
-  }
-
-  console.log("[" + PLATFORM + "] Could not find '" + slug + "' on " + provider.name + " — keeping original site");
-  _migrationCache[cacheKey] = "";
-  return null;
-}
-
-// Channel URL adjusted to the active provider; the original URL when the
-// manga isn't found there (or already lives there).
-function migrateChannelUrl(url) {
-  var provider = getActiveProvider();
-  var urlProvider = getProviderForUrl(url);
-  if (!urlProvider || urlProvider.key === provider.key) return url;
-  var slug = getMangaSlug(url);
-  if (!slug) return url;
-  var resolved = resolveMangaOnProvider(provider, slug);
-  return resolved || url;
-}
-
-// ============================================================
-// Timestamp parsing
-// ============================================================
-
-function extract_Timestamp(str) {
+function extractTimestamp(str) {
   if (!str) return 0;
 
   var match = str.match(REGEX_HUMAN_AGO);
@@ -455,148 +288,239 @@ function extract_Timestamp(str) {
 
     switch (match[2]) {
       case "second":
-      case "seconds":
-        return now - value;
+      case "seconds": return now - value;
       case "min":
-      case "mins":
-        return now - value * 60;
+      case "mins":    return now - value * 60;
       case "hour":
-      case "hours":
-        return now - value * 3600;
+      case "hours":   return now - value * 3600;
       case "day":
-      case "days":
-        return now - value * 86400;
+      case "days":    return now - value * 86400;
       case "week":
-      case "weeks":
-        return now - value * 604800;
+      case "weeks":   return now - value * 604800;
       case "month":
-      case "months":
-        return now - value * 2592000;
+      case "months":  return now - value * 2592000;
       case "year":
-      case "years":
-        return now - value * 31536000;
-      default:
-        return 0;
+      case "years":   return now - value * 31536000;
     }
   }
 
-  // Fallback: parse date-ish strings if present (e.g. "July 27, 2026")
   var date = new Date(str);
   if (!isNaN(date.getTime())) return Math.floor(date.getTime() / 1000);
-
   return 0;
 }
 
-// ============================================================
+// ===========================
 // Lifecycle
-// ============================================================
+// ===========================
 
 source.enable = function (conf, settings, savedState) {
   source.config = conf;
   config.id = conf && conf.id ? conf.id : config.id;
 
-  var idx = 0;
-  if (settings && settings.provider !== undefined && settings.provider !== null) {
-    idx = parseInt(settings.provider);
-    if (isNaN(idx) || idx < 0 || idx >= PROVIDERS.length) idx = 0;
+  var idx = DEFAULT_PROVIDER_INDEX;
+  if (settings && settings.provider !== undefined && settings.provider !== null && settings.provider !== "") {
+    var parsed = parseInt(settings.provider);
+    if (!isNaN(parsed) && parsed >= 0 && parsed < PROVIDERS.length) idx = parsed;
   }
-  _activeProvider = PROVIDERS[idx];
+  activeProvider = PROVIDERS[idx];
 
-  // Restore previously resolved cross-provider slug mappings (successes only)
-  _migrationCache = {};
+  migrationCache = {};
   if (savedState) {
     try {
       var st = JSON.parse(savedState);
       if (st && st.migrations) {
-        for (var key in st.migrations) {
-          if (st.migrations[key]) _migrationCache[key] = st.migrations[key];
+        for (var k in st.migrations) {
+          if (st.migrations[k]) migrationCache[k] = st.migrations[k];
         }
       }
     } catch (e) {
-      console.log("[" + PLATFORM + "] Failed to restore saved state: " + (e && e.message ? e.message : e));
+      log("enable: could not restore saved state: " + errMsg(e));
     }
   }
 
-  console.log("[" + PLATFORM + "] Plugin enabled — provider: " + _activeProvider.name + " (" + _activeProvider.baseUrl + ")");
+  log("Plugin enabled — provider: " + activeProvider.name + " (" + activeProvider.baseUrl + ")");
 };
 
 source.saveState = function () {
-  var successes = {};
-  for (var key in _migrationCache) {
-    if (_migrationCache[key]) successes[key] = _migrationCache[key];
+  var found = {};
+  for (var k in migrationCache) {
+    if (migrationCache[k]) found[k] = migrationCache[k];
   }
-  return JSON.stringify({ migrations: successes });
+  return JSON.stringify({ migrations: found });
 };
 
-// ============================================================
-// Home (source home feed)
-// ============================================================
+// ===========================
+// Subscriptions across providers
+//
+// A manga subscribed on one site is looked up on the selected site (same
+// slug first, then a title search). If it isn't there, the original site
+// is used, so switching provider never breaks a subscription.
+// ===========================
 
-source.getHome = function (continuationToken) {
-  var provider = getActiveProvider();
-  var homeUrl = provider.baseUrl + provider.homePath;
-  var response = requestGET(homeUrl);
-  var doc = parseHTML(response.body, homeUrl);
+function normalizeTitle(str) {
+  return String(str || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
 
-  var items = requireElements(doc, ".page-item-detail", "getHome(" + homeUrl + ")");
+// A real manga page (as opposed to a soft-404) has a .post-title heading.
+function isMangaPage(doc) {
+  return firstElement(doc, [".post-title h1", ".post-title h3", ".post-title"]) !== null &&
+    firstElement(doc, [".summary_image", ".tab-summary", "#manga-chapters-holder", ".page-content-listing"]) !== null;
+}
+
+// URL of the same manga on `provider`, or null when it can't be found.
+// `pageCache` (optional) receives the fetched manga page so callers don't
+// download it twice.
+function resolveMangaOnProvider(provider, slug, pageCache) {
+  var key = provider.key + "|" + slug;
+  if (migrationCache[key] !== undefined) {
+    return migrationCache[key] ? provider.baseUrl + "/manga/" + migrationCache[key] + "/" : null;
+  }
+
+  // 1) Same slug
+  var directUrl = provider.baseUrl + "/manga/" + slug + "/";
+  try {
+    var direct = requestGET(directUrl);
+    var directDoc = parseHTML(direct.body, directUrl);
+    if (isMangaPage(directDoc)) {
+      migrationCache[key] = slug;
+      if (pageCache) { pageCache.url = directUrl; pageCache.response = direct; }
+      return directUrl;
+    }
+  } catch (e) {
+    log("resolve: " + slug + " not on " + provider.name + " under the same slug (" + errMsg(e) + ")");
+  }
+
+  // 2) Search by the slug's words; accept only an exact slug or title match
+  var query = slug.replace(/-/g, " ");
+  var wanted = normalizeTitle(query);
+  try {
+    var searchUrl = provider.baseUrl + "/?s=" + encodeURIComponent(query) + "&post_type=wp-manga";
+    var searchDoc = parseHTML(requestGET(searchUrl).body, searchUrl);
+    var anchors = searchDoc.querySelectorAll(".post-title a");
+    var best = null;
+    var bestScore = 0;
+    for (var i = 0; anchors && i < anchors.length; i++) {
+      var href = anchors[i].getAttribute("href");
+      var candSlug = href ? mangaSlug(toPrimaryUrl(href.trim())) : null;
+      if (!candSlug) continue;
+      var score = 0;
+      if (candSlug === slug) score = 3;
+      else if (normalizeTitle(anchors[i].textContent) === wanted) score = 2;
+      else if (normalizeTitle(candSlug) === wanted) score = 1;
+      if (score > bestScore) { bestScore = score; best = candSlug; }
+    }
+    if (best) {
+      log("resolve: '" + slug + "' -> '" + best + "' on " + provider.name);
+      migrationCache[key] = best;
+      return provider.baseUrl + "/manga/" + best + "/";
+    }
+  } catch (e) {
+    log("resolve: search for " + slug + " on " + provider.name + " failed (" + errMsg(e) + ")");
+  }
+
+  log("resolve: '" + slug + "' not found on " + provider.name + " — using its original site");
+  migrationCache[key] = "";
+  return null;
+}
+
+// Fetches a manga page for `url`, preferring the active provider.
+// Returns { url, response } where url is the page actually used.
+function fetchMangaPage(url) {
+  var urlProvider = providerForUrl(url);
+  if (urlProvider && urlProvider.key !== activeProvider.key) {
+    var slug = mangaSlug(url);
+    if (slug) {
+      var pageCache = {};
+      var resolved = resolveMangaOnProvider(activeProvider, slug, pageCache);
+      if (resolved) {
+        if (pageCache.response) return { url: resolved, response: pageCache.response };
+        try {
+          return { url: resolved, response: requestGET(resolved) };
+        } catch (e) {
+          log("fetchMangaPage: " + resolved + " failed (" + errMsg(e) + "), trying original " + url);
+        }
+      }
+    }
+  }
+  return { url: url, response: requestGET(url) };
+}
+
+// ===========================
+// Home
+// ===========================
+
+function parseHomeItems(doc, provider) {
+  var items = doc.querySelectorAll(".page-item-detail");
   var posts = [];
+  if (!items) return posts;
 
   items.forEach(function (item, index) {
-    var ctx = "getHome item[" + index + "]";
+    try {
+      var ctx = "getHome item[" + index + "]";
+      var mangaAnchor = requireElement(item, ".post-title a", ctx);
+      var chapterAnchor = firstElement(item, [".chapter-item .chapter a", ".list-chapter .chapter a", ".chapter a"]);
+      if (!chapterAnchor) throw new ScriptException("no chapter link in " + ctx);
 
-    // Skip items that don't have the full expected markup (e.g. a manga
-    // with no chapters yet) instead of failing the whole home feed.
-    var mangaAnchor = item.querySelector(".post-title a");
-    var chapterAnchor = item.querySelector(".chapter-item .chapter a") || item.querySelector(".list-chapter .chapter a");
-    var imgEl = item.querySelector("img");
+      var mangaTitle = requireText(mangaAnchor, ctx + " manga");
+      var mangaUrl = toPrimaryUrl(requireAttr(mangaAnchor, "href", ctx + " manga href"));
+      var chapterName = requireText(chapterAnchor, ctx + " chapter");
+      var chapterUrl = toPrimaryUrl(requireAttr(chapterAnchor, "href", ctx + " chapter href"));
 
-    if (!mangaAnchor || !chapterAnchor || !imgEl) {
-      console.log("[" + provider.name + "] " + ctx + " missing title/chapter/img — skipping");
-      return;
-    }
+      var postOnEl = item.querySelector(".post-on");
+      var postedTime = postOnEl ? extractTimestamp(requireText(postOnEl, ctx + " post-on")) : 0;
 
-    var mangaTitle = requireText(mangaAnchor, ctx + " .post-title a");
-    var mangaUrl = normalizeUrl(requireAttr(mangaAnchor, "href", ctx + " manga href"));
+      var thumbUrl = imageSrc(item.querySelector("img"));
 
-    var chapterName = requireText(chapterAnchor, ctx + " chapter text");
-    var chapterUrl = normalizeUrl(requireAttr(chapterAnchor, "href", ctx + " chapter href"));
+      var authorId = new PlatformID(PLATFORM, channelIdValue(mangaUrl, ctx), config.id, PLATFORM_CLAIMTYPE);
+      var author = new PlatformAuthorLink(authorId, mangaTitle, mangaUrl, thumbUrl, 0, "");
 
-    var postOnEl = item.querySelector(".post-on");
-    var postedTime = postOnEl ? extract_Timestamp(requireText(postOnEl, ctx + " .post-on")) : 0;
+      var postId = new PlatformID(PLATFORM, chapterUrl, config.id, PLATFORM_CLAIMTYPE);
 
-    var thumbUrl = requireImageSrc(imgEl, ctx + " img");
-
-    var mangaIdParts = mangaUrl.split("/manga/");
-    if (mangaIdParts.length < 2) throw new ScriptException("[" + PLATFORM + "] UNEXPECTED MANGA URL: " + mangaUrl);
-
-    var authorId = new PlatformID(PLATFORM, mangaIdParts[1], config.id, PLATFORM_CLAIMTYPE);
-    var author = new PlatformAuthorLink(authorId, mangaTitle, mangaUrl, thumbUrl, 0, "");
-
-    // Stable unique ID = chapter URL
-    var postId = new PlatformID(PLATFORM, chapterUrl, config.id, PLATFORM_CLAIMTYPE);
-
-    posts.push(
-      new PlatformWeb({
+      // IMPORTANT: url is intentionally empty so Grayjay doesn't route post-click as content URL.
+      var postItem = new PlatformPost({
         id: postId,
         author: author,
         name: chapterName,
         datetime: postedTime,
-        url: chapterUrl,
-        thumbnails: new Thumbnails([new Thumbnail(thumbUrl, 0)]),
-      })
-    );
+        url: "",
+        description: "Open chapter"
+      });
+
+      logContentItem(ctx, postItem);
+      posts.push(postItem);
+    } catch (e) {
+      log("getHome item[" + index + "] skipped: " + errMsg(e));
+    }
   });
+  return posts;
+}
 
-  return new ContentPager(posts, false, { continuationToken: continuationToken });
+source.getHome = function (continuationToken) {
+  log("getHome called provider=" + activeProvider.name);
+  var lastError = null;
+
+  for (var i = 0; i < HOME_PATHS.length; i++) {
+    var homeUrl = activeProvider.baseUrl + HOME_PATHS[i];
+    try {
+      var doc = parseHTML(requestGET(homeUrl).body, homeUrl);
+      var posts = parseHomeItems(doc, activeProvider);
+      log("getHome " + homeUrl + " parsed count=" + posts.length);
+      if (posts.length > 0) return new ContentPager(posts, false, { continuationToken: continuationToken });
+      lastError = new ScriptException("[" + PLATFORM + "] no chapters found on " + homeUrl);
+    } catch (e) {
+      log("getHome " + homeUrl + " failed: " + errMsg(e));
+      lastError = e;
+    }
+  }
+
+  throw lastError;
 };
 
-// ============================================================
-// Search (channels only; content search not implemented)
-// ============================================================
+// ===========================
+// Search
+// ===========================
 
-source.searchSuggestions = function (query) {
-  return [];
-};
+source.searchSuggestions = function (query) { return []; };
 
 source.getSearchCapabilities = function () {
   return {
@@ -607,265 +531,216 @@ source.getSearchCapabilities = function () {
 };
 
 source.search = function (query, type, order, filters, continuationToken) {
-  return new ContentPager([], false, {
-    query: query,
-    type: type,
-    order: order,
-    filters: filters,
-    continuationToken: continuationToken,
-  });
+  log("search called query=" + query);
+  return new ContentPager([], false, { query: query, continuationToken: continuationToken });
 };
 
-// ============================================================
+// ===========================
 // Channel search
-// ============================================================
+// ===========================
 
 source.searchChannels = function (query, continuationToken) {
-  var provider = getActiveProvider();
-  var searchUrl = provider.baseUrl + "/?s=" + encodeURIComponent(query) + "&post_type=wp-manga";
-  var response = requestGET(searchUrl);
-  var doc = parseHTML(response.body, searchUrl);
+  log("searchChannels query=" + query + " provider=" + activeProvider.name);
+  var searchUrl = activeProvider.baseUrl + "/?s=" + encodeURIComponent(query) + "&post_type=wp-manga";
+  var doc = parseHTML(requestGET(searchUrl).body, searchUrl);
 
   var anchors = doc.querySelectorAll(".post-title a");
-  var channels = [];
+  log("searchChannels found anchors=" + (anchors ? anchors.length : 0));
 
-  if (!anchors || anchors.length === 0) {
-    return new ChannelPager([], false, { query: query, continuationToken: continuationToken });
+  var channels = [];
+  var seen = {};
+  if (anchors) {
+    anchors.forEach(function (a, index) {
+      try {
+        var ctx = "searchChannels[" + index + "]";
+        var url = toPrimaryUrl(requireAttr(a, "href", ctx + " href"));
+        if (!REGEX_CHANNEL_URL.test(url) || seen[url]) return;
+        seen[url] = true;
+
+        var name = requireText(a, ctx + " text");
+        var row = a.closest ? a.closest(".c-tabs-item__content, .row, .page-item-detail") : null;
+        var thumb = row ? imageSrc(row.querySelector("img")) : "";
+
+        channels.push(new PlatformChannel({
+          id: new PlatformID(PLATFORM, channelIdValue(url, ctx), config.id, PLATFORM_CLAIMTYPE),
+          name: name,
+          thumbnail: thumb,
+          banner: "",
+          subscribers: 0,
+          description: "",
+          url: url,
+          urlAlternatives: [],
+          links: {},
+        }));
+      } catch (e) {
+        log("searchChannels item[" + index + "] skipped: " + errMsg(e));
+      }
+    });
   }
 
-  anchors.forEach(function (a, index) {
-    var ctx = "searchChannels[" + index + "]";
-
-    var url = normalizeUrl(requireAttr(a, "href", ctx + " href"));
-    var name = requireText(a, ctx + " text");
-
-    var parts = url.split("/manga/");
-    if (parts.length < 2) throw new ScriptException("[" + PLATFORM + "] UNEXPECTED SEARCH RESULT URL: " + url);
-
-    var id = new PlatformID(PLATFORM, parts[1], config.id, PLATFORM_CLAIMTYPE);
-
-    channels.push(
-      new PlatformChannel({
-        id: id,
-        name: name,
-        thumbnail: "",
-        banner: "",
-        subscribers: 0,
-        description: "",
-        url: url,
-        urlAlternatives: [],
-        links: {},
-      })
-    );
-  });
-
+  log("searchChannels returning count=" + channels.length);
   return new ChannelPager(channels, false, { query: query, continuationToken: continuationToken });
 };
 
-// ============================================================
-// Channel methods
-// ============================================================
+// ===========================
+// Channel
+// ===========================
 
 source.isChannelUrl = function (url) {
-  return REGEX_CHANNEL_URL.test(asUrl(url));
+  url = asUrl(url);
+  var ok = REGEX_CHANNEL_URL.test(url);
+  log("isChannelUrl url=" + url + " match=" + ok);
+  return ok;
 };
 
-source.getChannel = function (url) {
-  var originalUrl = normalizeUrl(asUrl(url));
-  var fetchUrl = migrateChannelUrl(originalUrl);
-  var ctx = "getChannel(" + originalUrl + (fetchUrl !== originalUrl ? " -> " + fetchUrl : "") + ")";
-
-  var response;
-  try {
-    response = requestGET(fetchUrl);
-  } catch (e) {
-    if (fetchUrl === originalUrl) throw e;
-    // Migrated page unreachable — fall back to the site the sub came from
-    fetchUrl = originalUrl;
-    response = requestGET(originalUrl);
-  }
-  var doc = parseHTML(response.body, fetchUrl);
-
-  // Madara puts the manga title in .post-title as either h1 or h3
+function readMangaHeader(doc, context) {
   var titleEl = firstElement(doc, [".post-title h1", ".post-title h3", "h1"]);
-  if (!titleEl) throw new ScriptException("[" + PLATFORM + "] TITLE NOT FOUND in " + ctx);
-  var name = requireText(titleEl, ctx + " title");
-
+  if (!titleEl) throw new ScriptException("[" + PLATFORM + "] TITLE NOT FOUND in " + context);
+  var title = requireText(titleEl, context + " title");
+  // Madara puts badges like "HOT"/"NEW" in a <span> inside the heading
+  var badge = titleEl.querySelector("span");
+  if (badge) {
+    var badgeText = String(badge.textContent || "").trim();
+    if (badgeText && title.indexOf(badgeText) === 0) title = title.substring(badgeText.length).trim();
+  }
   var img = firstElement(doc, [".summary_image img", ".tab-summary img"]);
-  var thumb = img ? requireImageSrc(img, ctx + " summary img") : "";
+  return { title: title, thumb: imageSrc(img) };
+}
+
+source.getChannel = function (url) {
+  var originalUrl = toPrimaryUrl(asUrl(url));
+  log("getChannel url=" + originalUrl);
+
+  var page = fetchMangaPage(originalUrl);
+  var ctx = "getChannel(" + page.url + ")";
+  var header = readMangaHeader(parseHTML(page.response.body, page.url), ctx);
 
   // Identity stays on the URL Grayjay asked about so the subscription is stable
-  var parts = originalUrl.split("/manga/");
-  if (parts.length < 2) throw new ScriptException("[" + PLATFORM + "] UNEXPECTED CHANNEL URL: " + originalUrl);
-
-  var id = new PlatformID(PLATFORM, parts[1], config.id, PLATFORM_CLAIMTYPE);
-
-  return new PlatformChannel({
-    id: id,
-    name: name,
-    thumbnail: thumb,
+  var channel = new PlatformChannel({
+    id: new PlatformID(PLATFORM, channelIdValue(originalUrl, ctx), config.id, PLATFORM_CLAIMTYPE),
+    name: header.title,
+    thumbnail: header.thumb,
     banner: "",
     subscribers: 0,
     description: "",
     url: originalUrl,
-    urlAlternatives: fetchUrl !== originalUrl ? [fetchUrl] : [],
+    urlAlternatives: page.url !== originalUrl ? [page.url] : [],
     links: {},
   });
+
+  log("getChannel return name=" + header.title + " source=" + page.url);
+  return channel;
 };
 
 source.getChannelCapabilities = function () {
   return {
     types: [Type.Feed.Mixed],
-    sorts: [Type.Order.Chronological, ORDER_OLDEST],
+    sorts: [Type.Order.Chronological],
     filters: [],
   };
 };
 
-// ============================================================
-// Channel contents (chapters) -> PlatformWeb
-// ============================================================
+// ===========================
+// Channel contents (chapters)
+// ===========================
+
+function chapterItems(doc) {
+  var items = doc.querySelectorAll("li.wp-manga-chapter");
+  if (items && items.length > 0) return items;
+  return doc.querySelectorAll("li");
+}
+
+// Chapter list for a manga page. Madara serves it from POST <manga>/ajax/chapters/;
+// older setups render it inline or use admin-ajax.php with the post id.
+function loadChapterItems(mangaUrl, mangaDoc, context) {
+  var xhrHeaders = { "X-Requested-With": "XMLHttpRequest" };
+
+  try {
+    var apiUrl = mangaUrl + (mangaUrl.endsWith("/") ? "" : "/") + "ajax/chapters/";
+    log(context + " chapterApiUrl=" + apiUrl);
+    var postDoc = parseHTML(requestPOST(apiUrl, "", xhrHeaders).body, apiUrl);
+    var items = chapterItems(postDoc);
+    if (items && items.length > 0) return items;
+    log(context + " ajax/chapters returned no chapters");
+  } catch (e) {
+    log(context + " ajax/chapters failed: " + errMsg(e));
+  }
+
+  var inline = mangaDoc.querySelectorAll("li.wp-manga-chapter");
+  if (inline && inline.length > 0) {
+    log(context + " using inline chapter list");
+    return inline;
+  }
+
+  var holder = firstElement(mangaDoc, ["#manga-chapters-holder[data-id]", ".rating-post-id"]);
+  var mangaId = holder ? (holder.getAttribute("data-id") || holder.getAttribute("value")) : null;
+  if (mangaId) {
+    var adminUrl = originOf(mangaUrl) + "/wp-admin/admin-ajax.php";
+    log(context + " trying " + adminUrl + " manga=" + mangaId);
+    var adminDoc = parseHTML(
+      requestPOST(adminUrl, "action=manga_get_chapters&manga=" + encodeURIComponent(mangaId),
+        Object.assign({ "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" }, xhrHeaders)).body,
+      adminUrl);
+    var adminItems = chapterItems(adminDoc);
+    if (adminItems && adminItems.length > 0) return adminItems;
+  }
+
+  throw new ScriptException("[" + PLATFORM + "] NO CHAPTERS FOUND in " + context);
+}
 
 source.getChannelContents = function (url, type, order, filters, continuationToken) {
-  var originalUrl = normalizeUrl(asUrl(url));
-  var fetchUrl = migrateChannelUrl(originalUrl);
-  var ctx = "getChannelContents(" + originalUrl + (fetchUrl !== originalUrl ? " -> " + fetchUrl : "") + ")";
+  var originalUrl = toPrimaryUrl(asUrl(url));
+  log("getChannelContents url=" + originalUrl);
 
-  var getResponse;
-  try {
-    getResponse = requestGET(fetchUrl);
-  } catch (e) {
-    if (fetchUrl === originalUrl) throw e;
-    // Migrated page unreachable — fall back to the site the sub came from
-    fetchUrl = originalUrl;
-    getResponse = requestGET(originalUrl);
-  }
-  var getDoc = parseHTML(getResponse.body, fetchUrl);
+  var page = fetchMangaPage(originalUrl);
+  var ctx = "getChannelContents(" + page.url + ")";
+  var mangaDoc = parseHTML(page.response.body, page.url);
+  var header = readMangaHeader(mangaDoc, ctx);
 
-  var titleEl = firstElement(getDoc, [".post-title h1", ".post-title h3", "h1"]);
-  if (!titleEl) throw new ScriptException("[" + PLATFORM + "] TITLE NOT FOUND in " + ctx);
-  var mangaTitle = requireText(titleEl, ctx + " title");
+  // Author link keeps the subscribed URL so the feed groups under the subscription
+  var authorId = new PlatformID(PLATFORM, channelIdValue(originalUrl, ctx), config.id, PLATFORM_CLAIMTYPE);
+  var author = new PlatformAuthorLink(authorId, header.title, originalUrl, header.thumb, 0, "");
 
-  var summaryImg = firstElement(getDoc, [".summary_image img", ".tab-summary img"]);
-  var mangaThumb = summaryImg ? requireImageSrc(summaryImg, ctx + " summary img") : "";
+  var listItems = loadChapterItems(page.url, mangaDoc, ctx);
+  log(ctx + " chapter count=" + listItems.length);
 
-  // Identity stays on the URL Grayjay asked about so the subscription is stable
-  var parts = originalUrl.split("/manga/");
-  if (parts.length < 2) throw new ScriptException("[" + PLATFORM + "] UNEXPECTED CHANNEL URL: " + originalUrl);
-
-  var authorId = new PlatformID(PLATFORM, parts[1], config.id, PLATFORM_CLAIMTYPE);
-  var author = new PlatformAuthorLink(authorId, mangaTitle, originalUrl, mangaThumb, 0, "");
-
-  // Madara chapters endpoint (same on both providers)
-  var chapterApiUrl = fetchUrl + (fetchUrl.endsWith("/") ? "" : "/") + "ajax/chapters/";
-  var postResponse = requestPOST(chapterApiUrl, "");
-  var postDoc = parseHTML(postResponse.body, chapterApiUrl);
-
-  // Prefer the specific Madara chapter row class; fall back to bare <li>
-  var listItems = postDoc.querySelectorAll("li.wp-manga-chapter");
-  if (!listItems || listItems.length === 0) {
-    listItems = requireElements(postDoc, "li", ctx + " chapters");
-  }
   var posts = [];
 
   listItems.forEach(function (li, index) {
-    var itemCtx = ctx + " chapter[" + index + "]";
+    try {
+      var a = requireElement(li, "a", "chapter[" + index + "]");
+      var chapterName = requireText(a, "chapter[" + index + "] text");
+      var chapterLink = toPrimaryUrl(requireAttr(a, "href", "chapter[" + index + "] href"));
 
-    var a = li.querySelector("a");
-    if (!a) {
-      console.log("[" + PLATFORM + "] " + itemCtx + " has no <a> — skipping");
-      return;
-    }
-    var chapterName = requireText(a, itemCtx + " a text");
-    var chapterLink = normalizeUrl(requireAttr(a, "href", itemCtx + " a href"));
+      var iEl = li.querySelector(".chapter-release-date i") || li.querySelector("i");
+      var postedTime = iEl ? extractTimestamp(requireText(iEl, "chapter[" + index + "] date")) : 0;
 
-    var iEl = li.querySelector("i");
-    var postedTime = iEl ? extract_Timestamp(requireText(iEl, itemCtx + " i")) : 0;
+      var postId = new PlatformID(PLATFORM, chapterLink, config.id, PLATFORM_CLAIMTYPE);
 
-    var postId = new PlatformID(PLATFORM, chapterLink, config.id, PLATFORM_CLAIMTYPE);
+      var htmlBody =
+        '<div style="padding:12px;">' +
+        '<p><a href="' + chapterLink + '">Open chapter in browser</a></p>' +
+        '<p></p>' +
+        '</div>';
 
-    posts.push(
-      new PlatformWeb({
+      var postItem = new PlatformPostDetails({
         id: postId,
         author: author,
         name: chapterName,
         datetime: postedTime,
         url: chapterLink,
-        thumbnails: new Thumbnails([new Thumbnail(mangaThumb, 0)]),
-      })
-    );
-  });
+        description: "",
+        content: htmlBody,
+        textType: Type.Text.HTML
+      });
 
-  if (order === ORDER_OLDEST) posts.reverse();
-
-  return new ContentPager(posts, false, {
-    continuationToken: continuationToken,
-    order: order,
-  });
-};
-
-// ============================================================
-// Content details -> PlatformWebDetails (URL-based, no html override)
-// ============================================================
-
-source.isContentDetailsUrl = function (url) {
-  log("isContentDetailsUrl");
-  // Any URL on a known provider host (was: always true)
-  return getProviderForUrl(normalizeUrl(asUrl(url))) !== null;
-};
-
-source.getContentDetails = function (url) {
-  // Grayjay may pass a string URL or a PlatformID
-  log("getContenDetails");
-  url = normalizeUrl(asUrl(url));
-
-  // Chapter links follow the active provider too: /manga/<slug>/<chapter>/
-  // is re-rooted onto the resolved manga there, falling back to the
-  // original site if the chapter can't be fetched.
-  var response = null;
-  var active = getActiveProvider();
-  var urlProvider = getProviderForUrl(url);
-  if (urlProvider && urlProvider.key !== active.key) {
-    var m = url.match(/^https?:\/\/[^\/]+\/manga\/([^\/]+)\/(.+)$/);
-    if (m) {
-      var resolvedManga = resolveMangaOnProvider(active, m[1]);
-      if (resolvedManga) {
-        var candidate = resolvedManga + m[2];
-        try {
-          response = requestGET(candidate);
-          url = candidate;
-        } catch (e) {
-          response = null;
-        }
-      }
+      logContentItem(ctx + " item[" + index + "]", postItem);
+      posts.push(postItem);
+    } catch (e) {
+      log(ctx + " item[" + index + "] skipped: " + errMsg(e));
     }
-  }
-
-  // Optional fetch for title only (and to fail early with a clearer error if chapter is unreachable)
-  if (!response) response = requestGET(url);
-
-  var title = url;
-  try {
-    var doc = parseHTML(response.body, url);
-    var h1 = doc.querySelector("h1");
-    if (h1) title = (h1.textContent || "").trim() || title;
-  } catch (e) {
-    // keep URL fallback title
-  }
-
-  var id = new PlatformID(PLATFORM, url, config.id, PLATFORM_CLAIMTYPE);
-
-  // IMPORTANT: Do NOT set html if you want Grayjay to load the URL itself in the in-app browser
-  return new PlatformWebDetails({
-    id: id,
-    name: title,
-    url: url,
   });
-};
 
-// ============================================================
-// Comments (not supported)
-// ============================================================
-
-source.getComments = function (url, continuationToken) {
-  return [];
+  log(ctx + " returning count=" + posts.length);
+  return new ContentPager(posts, false, { continuationToken: continuationToken });
 };

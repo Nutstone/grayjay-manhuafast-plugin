@@ -1,0 +1,11 @@
+{
+  "name": "manhuafast-plugin-live-test",
+  "private": true,
+  "description": "Runs ManhuaFastScript.js against the live sites in a minimal Grayjay-like runtime",
+  "scripts": {
+    "test": "node live-test.js"
+  },
+  "dependencies": {
+    "linkedom": "^0.18.0"
+  }
+}

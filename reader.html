@@ -82,6 +82,7 @@
     setLink("prev", sel + 1 < chapters.length ? select(sel + 1) : q.get("x"));
     setLink("orig", ch.url);
 
+    failed = 0;
     pages.textContent = "";
     ch.images.forEach(function (src, idx) {
       var img = document.createElement("img");
@@ -90,11 +91,23 @@
       img.decoding = "async";
       if (idx > 2) img.loading = "lazy";
       img.onload = function () { img.classList.add("loaded"); };
+      // If the first pages can't load here (e.g. the site's images sit behind a
+      // Cloudflare check that needs the site's own cookie), open the site's page.
+      if (idx < 2) img.onerror = function () { pageFailed(ch.url); };
       img.src = src;
       pages.appendChild(img);
     });
     window.scrollTo(0, 0);
     updatePos();
+  }
+
+  var failed = 0;
+  function pageFailed(url) {
+    if (++failed < 2 && document.querySelectorAll("#pages img").length > 1) return;
+    var hint = document.getElementById("hint");
+    hint.textContent = "Pages can't load here — opening the site's page…";
+    hint.style.opacity = "1";
+    setTimeout(function () { location.replace(url); }, 1200);
   }
 
   function updatePos() {

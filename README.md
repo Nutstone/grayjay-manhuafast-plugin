@@ -35,7 +35,9 @@ Plugin settings → **Open chapters**:
   opens it inside Grayjay. The newest 3 chapters of each manga open in
   [`reader.html`](reader.html): all pages stacked, tap the lower part of the screen
   to scroll down, the top part to scroll up, next/previous chapter at the bottom.
-  Older chapters open the site's own page. Grayjay draws these items with a
+  Older chapters open the site's own page.
+  ManhuaUS always opens its own page (no tap-to-scroll): Cloudflare guards its
+  images too, and only the site's page can pass that check. Grayjay draws these items with a
   "missing plugin" overlay in the feed; tapping them still works.
 - **Post (external browser)**: the previous style; the chapter link opens your browser.
 

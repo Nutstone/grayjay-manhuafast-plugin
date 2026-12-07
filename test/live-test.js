@@ -49,7 +49,16 @@ function syncRequest(method, url, body, headers) {
   return { code, body: out.substring(0, i), url, isOk: code >= 200 && code < 300, headers: {} };
 }
 
-function makeRuntime(logs) {
+// rewrite: optional { from, to } host swap, to drive one site's code path with
+// another site's live pages (requests to `from` go to `to`, and back in bodies).
+function makeRuntime(logs, rewrite) {
+  const swap = (str, a, b) => (rewrite ? str.split(a).join(b) : str);
+  const send = (method, url, body, headers) => {
+    requestCount++; sentUserAgents.add((headers || {})["User-Agent"]);
+    const r = syncRequest(method, swap(url, rewrite && rewrite.from, rewrite && rewrite.to), body, headers);
+    if (rewrite) r.body = swap(r.body, rewrite.to, rewrite.from);
+    return r;
+  };
   // Same shape as Grayjay's source.js
   class CaptchaRequiredException extends Error {
     constructor(url, body) {
@@ -77,8 +86,8 @@ function makeRuntime(logs) {
   const ctx = {
     source: {},
     http: {
-      GET: (url, headers) => { requestCount++; sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("GET", url, null, headers); },
-      POST: (url, body, headers) => { requestCount++; sentUserAgents.add((headers || {})["User-Agent"]); return syncRequest("POST", url, body, headers); },
+      GET: (url, headers) => send("GET", url, null, headers),
+      POST: (url, body, headers) => send("POST", url, body, headers),
     },
     domParser: { parseFromString: (html) => parser.parseFromString(html, "text/html") },
     log: (m) => logs.push(String(m)),
@@ -265,11 +274,44 @@ names.forEach((n, i) => {
   summary[n] = runProvider(n, i);
 });
 
+// ManhuaUS can't be reached from here (Cloudflare), so its code path runs on
+// ManhuaPlus pages served under ManhuaUS addresses.
+function checkManhuaUSPath() {
+  console.log("\n=== ManhuaUS chapters (simulated with ManhuaPlus pages) ===");
+  const rt = makeRuntime([], { from: "manhuaus.com", to: "manhuaplus.com" });
+  const src = rt.source;
+  src.enable({ id: CONFIG.id }, { site: "0" }, null);
+  const home = src.getHome(null).results;
+  const mangaUrl = home[0].author.url;
+  check(mangaUrl.indexOf("https://manhuaus.com/manga/") === 0, "home feed on manhuaus.com: " + mangaUrl);
+  const before = requestCount;
+  const items = src.getChannelContents(mangaUrl, "MIXED", "CHRONOLOGICAL", [], null).results;
+  const readerBase = vm.runInContext("READER_URL", rt);
+  check(items.length > 0 && items.every((c) => c.contentUrl === readerBase + "#o=" + encodeURIComponent(c.url)),
+    items.length + " chapters open the ManhuaUS page in Grayjay's browser (" + items[0].contentUrl + ")");
+  check(requestCount - before === 2, "no chapter pages fetched for ManhuaUS (" + (requestCount - before) + " requests: manga page + chapter list)");
+  const det = src.getContentDetails(items[0].url);
+  check(/Open chapter<\/a>/.test(det.content) && det.content.indexOf("#o=" + encodeURIComponent(items[0].url)) > 0,
+    "old cached ManhuaUS chapter links to the site's page");
+}
+
 async function checkReaderPages() {
   if (readerChecks.length === 0) return;
   let chromium;
   try { ({ chromium } = require("playwright")); } catch (e) { console.log("\n(playwright not installed: reader page not checked)"); return; }
   const browser = await chromium.launch();
+  {
+    console.log("\n=== reader.html with images it can't load ===");
+    // Real ManhuaUS image addresses: Cloudflare answers them with a 403 challenge
+    const target = "https://manhuaplus.com/manga/i-am-the-fated-villain/";
+    const hash = "m=Test&s=0&t0=Chapter%201&o0=" + encodeURIComponent(target) +
+      "&p0=" + encodeURIComponent("https://manhuaus.com/wp-content/uploads/WP-manga/data/") + "&i0=01.jpg|02.jpg|03.jpg";
+    const pg = await browser.newPage();
+    await pg.goto("file://" + READER_FILE + "#" + hash);
+    await pg.waitForURL(target, { timeout: 30000, waitUntil: "commit" }).catch(() => {});
+    check(pg.url() === target, "falls back to the chapter page (" + pg.url() + ")");
+    await pg.close();
+  }
   for (const rc of readerChecks) {
     console.log("\n=== reader.html (" + rc.name + ") ===");
     if (rc.forward) {
@@ -325,6 +367,9 @@ async function checkReaderPages() {
 }
 
 (async () => {
+if (!only || only.toLowerCase() === "manhuaus") {
+  try { checkManhuaUSPath(); } catch (e) { failures++; console.log("    FAIL threw: " + e.message); }
+}
 await checkReaderPages();
 
 console.log("\n=== ManhuaFast retired ===");

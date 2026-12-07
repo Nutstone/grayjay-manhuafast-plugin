@@ -18,6 +18,10 @@ const PROVIDERS = [
     name: "ManhuaUS",
     baseUrl: "https://manhuaus.com",
     hosts: ["manhuaus.com", "www.manhuaus.com"],
+    // Cloudflare guards every file here, images included. The reader page
+    // (github.io) can't send the site's clearance cookie, so chapters open the
+    // site's own page in Grayjay's browser, where its check can be passed.
+    readerImages: false,
   },
   {
     key: "manhuaplus",
@@ -854,7 +858,9 @@ source.getChannelContents = function (url, type, order, filters, continuationTok
 
   if (chapterStyle === CHAPTER_STYLE_READER) {
     // Image lists for the newest chapters (cached, so a refresh only fetches new ones)
-    for (var n = 0; n < chapters.length && n < READER_PREFETCH; n++) {
+    var pageProvider = providerForUrl(page.url);
+    var canRead = !(pageProvider && pageProvider.readerImages === false);
+    for (var n = 0; canRead && n < chapters.length && n < READER_PREFETCH; n++) {
       chapters[n].images = chapterImages(chapters[n].url);
     }
     // The newest chapters with pages share one reader link (selected index differs)
@@ -944,7 +950,10 @@ source.getContentDetails = function (url) {
     }
   }
 
-  var page = readChapterPage(fetchUrl);
+  var fetchProvider = providerForUrl(fetchUrl);
+  var page = fetchProvider && fetchProvider.readerImages === false
+    ? { images: [], title: "", manga: "" }
+    : readChapterPage(fetchUrl);
   var chapterName = page.title || chapterSlug.replace(/-/g, " ");
   if (page.manga && chapterName.indexOf(page.manga + " - ") === 0) chapterName = chapterName.substring(page.manga.length + 3);
   var mangaName = page.manga || slug.replace(/-/g, " ");
@@ -965,7 +974,7 @@ source.getContentDetails = function (url) {
     description: "",
     content:
       '<div style="padding:12px;">' +
-      '<p><a href="' + link + '">Open chapter in reader</a> (' + page.images.length + ' pages)</p>' +
+      '<p><a href="' + link + '">' + (page.images.length > 0 ? "Open chapter in reader</a> (" + page.images.length + " pages)" : "Open chapter</a>") + '</p>' +
       '<p>This item was saved by an older plugin version. Pull down to refresh Subscriptions; ' +
       'chapters then open inside Grayjay.</p>' +
       '</div>',

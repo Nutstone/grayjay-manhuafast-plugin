@@ -54,18 +54,20 @@ function loadPlugin(settings, captchaUserAgent) {
     domParser: { parseFromString: (html) => new DOMParser().parseFromString(html, "text/html") },
     log: () => {},
     bridge: { captchaUserAgent },
-    Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" }, Text: { HTML: 1 } },
+    Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" } },
     ScriptException, CaptchaRequiredException,
     PlatformID: class { constructor(platform, value, pluginId) { Object.assign(this, { platform, value, pluginId }); } },
     PlatformAuthorLink: class { constructor(id, name, url, thumbnail) { Object.assign(this, { id, name, url, thumbnail }); } },
     PlatformChannel: Plain,
-    PlatformPostDetails: class extends Plain { constructor(o) { super(o); this.contentType = 2; this.plugin_type = "PlatformPostDetails"; } },
+    PlatformNestedMediaContent: class extends Plain { constructor(o) { super(o); this.contentType = 11; } },
+    Thumbnails: class { constructor(sources) { this.sources = sources; } },
+    Thumbnail: class { constructor(url, quality) { Object.assign(this, { url, quality }); } },
     ContentPager: class { constructor(results) { this.results = results; } },
     ChannelPager: class { constructor(results) { this.results = results; } },
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, "ManhuaFastScript.js"), "utf8"), ctx);
-  ctx.source.enable({ id: CONFIG.id }, settings);
+  ctx.source.enable(CONFIG, settings);
   return ctx;
 }
 
@@ -92,9 +94,11 @@ function testSite(name, index) {
     ]) {
       let error = null;
       try { call(); } catch (e) { error = e; }
-      check(error instanceof plugin.CaptchaRequiredException && String(error.url).startsWith(base + "/"),
+      check(error instanceof plugin.CaptchaRequiredException && error.url + "/" === CONFIG.captcha.completionUrl && error.url.startsWith(base + "/"),
         label + " asks Grayjay for a captcha (" + (error && (error.url || error.message)) + ")");
     }
+    const head = curl("GET", CONFIG.captcha.completionUrl.slice(0, -1), null, { "User-Agent": WEBVIEW_UA });
+    check(head.code === 403, "an uncleared visitor does not reach " + CONFIG.captcha.completionUrl + ", so an old cookie cannot close the captcha window");
     return "blocked (captcha request verified)";
   }
   if (probe.code !== 200) { console.log("    DOWN: HTTP " + probe.code); return "down"; }
@@ -115,25 +119,14 @@ function testSite(name, index) {
     const chapters = src.getChannelContents(mangaUrl).results;
     check(chapters.length > 0, "getChannelContents: " + chapters.length + " chapters in " + (requests.length - before) + " requests");
     const newest = chapters[0];
-    const href = (/<a href="([^"]+)">/.exec(newest.content) || [])[1];
-    check(newest.plugin_type === "PlatformPostDetails" && newest.contentType === 2 && newest.url.startsWith(mangaUrl),
-      "newest chapter \"" + newest.name + "\" is a post (the type Grayjay shows in Subscriptions)");
-    check(href === newest.url + "#read" && newest.description === newest.content,
-      "its text, also the part Grayjay stores, links to " + href);
-    check(!src.isContentDetailsUrl(href) && !src.isChannelUrl(href),
-      "the plugin does not claim that link, so Grayjay hands it to the phone's browser");
-    check(newest.datetime > 0 && newest.author.url === mangaUrl,
-      "chapter has a date (" + new Date(newest.datetime * 1000).toISOString().slice(0, 10) + ") and its manga");
+    check(newest.contentType === 11 && newest.contentUrl === newest.url && newest.url.startsWith(mangaUrl),
+      "newest chapter \"" + newest.name + "\" opens " + newest.contentUrl + " in Grayjay's browser");
+    check(newest.datetime > 0 && newest.author.url === mangaUrl && newest.contentThumbnails.sources.length === 1,
+      "chapter has a date (" + new Date(newest.datetime * 1000).toISOString().slice(0, 10) + "), its manga and a cover");
+    check(typeof src.isContentDetailsUrl === "undefined",
+      "the plugin claims no chapter links (Grayjay would open claimed links in its video player)");
 
-    const mark = requests.length;
-    const stored = src.isContentDetailsUrl(newest.url) && src.getContentDetails(newest.url);
-    check(stored && stored.content === newest.content && stored.id.value === newest.id.value &&
-      stored.author.id.value === newest.author.id.value && requests.length === mark,
-      "a chapter from a stored feed opens as \"" + (stored && stored.name) + "\" with the same link, without a request");
-    check(!src.isContentDetailsUrl(mangaUrl) && !src.isContentDetailsUrl("https://example.com/manga/x/chapter-1/"),
-      "isContentDetailsUrl: chapter yes, manga no, other sites no");
-
-    const page = curl("GET", newest.url, null, { "User-Agent": WEBVIEW_UA });
+    const page = curl("GET", newest.contentUrl, null, { "User-Agent": WEBVIEW_UA });
     const images = new DOMParser().parseFromString(page.body, "text/html").querySelectorAll(".reading-content img").length;
     check(page.code === 200 && images > 0, "that chapter page loads with " + images + " page images");
 
@@ -175,17 +168,24 @@ async function testForwarder() {
   let message = "";
   try { plugin.source.getChannelContents("https://manhuafast.com/manga/martial-peak/"); } catch (e) { message = e.message; }
   check(/ManhuaFast is offline/.test(message) && requests.length === before, "old subscription: \"" + message + "\", no request sent");
-  message = "";
-  try { plugin.source.getContentDetails("https://manhuafast.com/manga/martial-peak/chapter-1/"); } catch (e) { message = e.message; }
-  check(/ManhuaFast is offline/.test(message) && requests.length === before, "old stored chapter: same message, no request sent");
   check(vm.runInContext("site.name", plugin) === SITE_NAMES[Number(CONFIG.settings[0].default)], "default site: " + SITE_NAMES[Number(CONFIG.settings[0].default)]);
 
   await testForwarder();
 
+  console.log("\n=== captcha window ===");
+  // Same site software as ManhuaUS, reachable from here: /manga redirects to /manga/
+  const redirect = execFileSync("curl", ["-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "-A", WEBVIEW_UA, "https://manhuaplus.com/manga"]).toString();
+  check(redirect === "301 https://manhuaplus.com/manga/", "a cleared visitor is redirected from /manga to /manga/ (ManhuaPlus: " + redirect + ")");
+  const other = loadPlugin({ site: "1" });
+  other.http.GET = () => ({ code: 403, body: "<title>Just a moment...</title>" });
+  message = "";
+  try { other.source.getHome(); } catch (e) { message = e instanceof other.CaptchaRequiredException ? "captcha" : e.message; }
+  check(/manhuaplus\.com now asks for a Cloudflare check/.test(message), "a check on a site the captcha window is not set up for: \"" + message + "\"");
+
   console.log("\n=== User-Agent ===");
   const agents = [...new Set(requests.map((r) => r.userAgent))];
   check(agents.length === 1 && agents[0] === WEBVIEW_UA, "after a captcha, every request sends the captcha window's User-Agent");
-  check(CONFIG.captcha.userAgent === undefined, "config sets no captcha User-Agent");
+  check(CONFIG.captcha.userAgent === undefined, "config sets no captcha User-Agent (captcha window = in-app browser)");
   const fresh = loadPlugin({ site: "1" });
   const mark = requests.length;
   fresh.source.searchChannels("martial peak");

@@ -1,8 +1,7 @@
 // Grayjay plugin for Madara-based manhua sites.
 //
-// A manga is a channel; its chapters are the channel's content. A chapter is a
-// small post with one link that opens the chapter in the phone's own browser
-// (Grayjay's built-in browser cannot be filtered by an ad blocker).
+// A manga is a channel; its chapters are the channel's content. Tapping a
+// chapter opens the site's own chapter page in Grayjay's in-app browser.
 
 const PLATFORM = "ManhuaFast"; // kept from the first version so subscription IDs stay valid
 const PLATFORM_CLAIMTYPE = 2;
@@ -21,6 +20,15 @@ const OFFLINE_HOSTS = ["manhuafast.com", "www.manhuafast.com", "manhuafast.net",
 // Used until a Cloudflare check has been passed (see userAgent below)
 const FALLBACK_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
+// Where Grayjay's captcha window starts when Cloudflare asks for a check.
+//
+// The window closes as soon as it sees a clearance cookie, and an expired one
+// from an earlier check is still stored, so on its own it would close before
+// the check is even shown. The config therefore also names a page the window
+// must reach first (captcha.completionUrl): this address plus "/". The site
+// redirects there by itself, but only for a visitor Cloudflare has let through.
+const CAPTCHA_URL = "https://manhuaus.com/manga";
+
 // Home feed pages, tried in order: the front page, then the "latest" archive
 // page that every Madara site has.
 const HOME_PATHS = ["/", "/manga/?m_orderby=latest"];
@@ -28,8 +36,6 @@ const HOME_PATHS = ["/", "/manga/?m_orderby=latest"];
 const ALL_HOSTS = SITES.reduce(function (all, s) { return all.concat(s.hosts); }, OFFLINE_HOSTS);
 const REGEX_MANGA_URL = new RegExp(
   "^https?:\\/\\/(?:" + ALL_HOSTS.join("|").replace(/\./g, "\\.") + ")\\/manga\\/[^\\/?#]+\\/?$");
-const REGEX_CHAPTER_URL = new RegExp(
-  "^https?:\\/\\/(?:" + ALL_HOSTS.join("|").replace(/\./g, "\\.") + ")\\/manga\\/([^\\/?#]+)\\/(?:[^\\/?#]+\\/)?([^\\/?#]+)\\/?$");
 const REGEX_HUMAN_AGO = /([0-9]+) (second|min|hour|day|week|month|year)s? ago/;
 const SECONDS = { second: 1, min: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 };
 
@@ -63,8 +69,8 @@ function asUrl(u) {
 
 // Cloudflare ties its clearance cookie to the User-Agent that passed the check,
 // so requests must send the one Grayjay's captcha window used. The config sets
-// no captcha User-Agent on purpose: a fixed one would not match a clearance
-// cookie the app already holds, and the captcha window would close unanswered.
+// no captcha User-Agent on purpose: the captcha window then has the same one as
+// Grayjay's in-app browser, and a check passed in either counts for both.
 function userAgent() {
   return (typeof bridge !== "undefined" && bridge.captchaUserAgent) || FALLBACK_USER_AGENT;
 }
@@ -81,9 +87,12 @@ function request(method, url, body, extraHeaders) {
 
   if (response && response.code < 400 && response.body && response.body.trim().length > 0) return response;
 
-  // Grayjay shows its captcha browser; once the check is passed there, it
+  // Grayjay shows its captcha window; once the check is passed there, it
   // attaches the clearance cookie to our requests.
-  if (isCloudflareChallenge(response)) throw new CaptchaRequiredException(method === "GET" ? url : origin + "/");
+  if (isCloudflareChallenge(response)) {
+    if (CAPTCHA_URL.indexOf(origin + "/") !== 0) fail(hostOf(url) + " now asks for a Cloudflare check that this plugin is not set up for");
+    throw new CaptchaRequiredException(CAPTCHA_URL);
+  }
 
   fail("HTTP " + method + " " + url + " failed (" + (response ? "HTTP " + response.code : "no response") + ")");
 }
@@ -130,24 +139,21 @@ function mangaId(mangaUrl) {
   return new PlatformID(PLATFORM, value, pluginId, PLATFORM_CLAIMTYPE);
 }
 
-// A chapter in a feed: a post whose text is a link to the chapter.
-//
-// Grayjay opens a link in the phone's browser only if no plugin claims it, and
-// this plugin claims chapter links (see getContentDetails). So the link carries
-// "#read", which the claim does not match and the site ignores.
-// The link is in both text fields because Grayjay keeps only `description`
-// when it stores a feed.
-function chapterPost(chapterUrl, name, time, author) {
-  var link = '<a href="' + chapterUrl + '#read">Open chapter in browser</a>';
-  return new PlatformPostDetails({
+// A chapter in a feed. A "nested" item whose link no plugin claims is the one
+// item type that both shows up in Grayjay's Subscriptions feed and opens its
+// link in Grayjay's in-app browser.
+function chapterItem(chapterUrl, name, time, author, thumbnailUrl) {
+  var thumbnails = new Thumbnails(thumbnailUrl ? [new Thumbnail(thumbnailUrl, 0)] : []);
+  return new PlatformNestedMediaContent({
     id: new PlatformID(PLATFORM, chapterUrl, pluginId, PLATFORM_CLAIMTYPE),
     author: author,
     name: name,
     datetime: time,
     url: chapterUrl,
-    description: link,
-    content: link,
-    textType: Type.Text.HTML,
+    thumbnails: thumbnails,
+    contentUrl: chapterUrl,
+    contentName: name,
+    contentThumbnails: thumbnails,
   });
 }
 
@@ -183,8 +189,8 @@ source.getHome = function () {
       var thumb = imageUrl(card.querySelector("img"));
       var author = new PlatformAuthorLink(mangaId(mangaUrl), text(mangaLink), mangaUrl, thumb, 0, "");
 
-      items.push(chapterPost(canonicalUrl(chapterLink.getAttribute("href")), text(chapterLink),
-        timestamp(text(card.querySelector(".post-on"))), author));
+      items.push(chapterItem(canonicalUrl(chapterLink.getAttribute("href")), text(chapterLink),
+        timestamp(text(card.querySelector(".post-on"))), author, thumb));
     });
   }
 
@@ -240,16 +246,12 @@ source.isChannelUrl = function (url) {
   return REGEX_MANGA_URL.test(asUrl(url));
 };
 
-function failIfOffline(url) {
-  if (OFFLINE_HOSTS.indexOf(hostOf(url)) >= 0) {
-    fail("ManhuaFast is offline. Search for this manga again and re-subscribe.");
-  }
-}
-
 // Loads a manga page: { url, doc, title, thumb }
 function loadManga(url) {
   var mangaUrl = canonicalUrl(asUrl(url));
-  failIfOffline(mangaUrl);
+  if (OFFLINE_HOSTS.indexOf(hostOf(mangaUrl)) >= 0) {
+    fail("ManhuaFast is offline. Search for this manga again and re-subscribe.");
+  }
 
   var doc = fetchDocument(mangaUrl);
   var heading = first(doc, [".post-title h1", ".post-title h3", "h1"]);
@@ -308,36 +310,8 @@ source.getChannelContents = function (url) {
     var href = link ? link.getAttribute("href") : null;
     if (!href) return;
     var date = row.querySelector(".chapter-release-date i") || row.querySelector("i");
-    items.push(chapterPost(canonicalUrl(href), text(link), timestamp(text(date)), author));
+    items.push(chapterItem(canonicalUrl(href), text(link), timestamp(text(date)), author, manga.thumb));
   });
 
   return new ContentPager(items, false, {});
-};
-
-// ===========================
-// Chapter = post
-// ===========================
-
-source.isContentDetailsUrl = function (url) {
-  return REGEX_CHAPTER_URL.test(asUrl(url));
-};
-
-// "chapter-945" -> "Chapter 945"
-function nameFromSlug(slug) {
-  var name = slug.replace(/-/g, " ");
-  return name.charAt(0).toUpperCase() + name.substring(1);
-}
-
-// Grayjay asks for this when it opens a chapter from a stored feed. Without it
-// the chapter fails to open with "No enabled PlatformClient". Everything needed
-// is in the link itself, so no request is made.
-source.getContentDetails = function (url) {
-  var chapterUrl = canonicalUrl(asUrl(url));
-  var m = REGEX_CHAPTER_URL.exec(chapterUrl);
-  if (!m) fail("not a chapter link: " + chapterUrl);
-  failIfOffline(chapterUrl);
-
-  var mangaUrl = chapterUrl.substring(0, chapterUrl.indexOf("/manga/") + 7) + m[1] + "/";
-  var author = new PlatformAuthorLink(mangaId(mangaUrl), nameFromSlug(m[1]), mangaUrl, "", 0, "");
-  return chapterPost(chapterUrl, nameFromSlug(m[2]), 0, author);
 };

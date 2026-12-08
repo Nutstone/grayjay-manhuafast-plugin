@@ -99,20 +99,24 @@ function request(method, url, body, extraHeaders) {
 function captchaPage() {
   return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>' +
-    '<iframe id="site" src="/robots.txt"></iframe>' +
-    '<script>(' + watchCaptcha + ')("' + CAPTCHA_DONE_URL + '")</' + 'script>';
+    '<body><script>(' + watchCaptcha + ')("' + CAPTCHA_DONE_URL + '")</' + 'script>';
 }
 
 // Runs inside that page, not in the plugin
 function watchCaptcha(doneUrl) {
-  var frame = document.getElementById("site");
+  // A small file of the site; the query keeps the browser from showing a stored
+  // copy, which would hide the check
+  var probe = "/robots.txt?grayjay=" + Date.now();
+  var frame = document.createElement("iframe");
   frame.onload = function () {
     // Cloudflare's check page defines this; wait for it to reload the frame
     try { if (frame.contentWindow._cf_chl_opt) return; } catch (e) { /* frame not readable: ask the site */ }
-    fetch("/robots.txt", { cache: "no-store" }).then(function (response) {
+    fetch(probe, { cache: "no-store" }).then(function (response) {
       if (response.headers.get("cf-mitigated") !== "challenge") location.replace(doneUrl);
     });
   };
+  frame.src = probe; // after onload is set, so a fast load cannot be missed
+  document.body.appendChild(frame);
 }
 
 function fetchDocument(url) {

@@ -173,10 +173,10 @@ async function testCaptchaPage(plugin) {
       const url = route.request().url();
       if (url === site + "/") return route.fulfill({ contentType: "text/html", body: vm.runInContext("captchaPage()", plugin) });
       if (url === done) return route.fulfill({ contentType: "text/plain", body: "done" });
-      if (url !== site + "/robots.txt") return route.fulfill({ status: 404, body: "" });
+      if (!/^https:\/\/site\.test\/robots\.txt\?grayjay=\d+$/.test(url)) return route.fulfill({ status: 404, body: "" });
       siteRequests++;
-      return cleared
-        ? route.fulfill({ contentType: "text/plain", body: "User-agent: *" })
+      return cleared // "cacheable", as the real file is: the page must still ask the site each time
+        ? route.fulfill({ contentType: "text/plain", headers: { "cache-control": "max-age=86400" }, body: "User-agent: *" })
         : route.fulfill({ status: 403, contentType: "text/html", headers: { "cf-mitigated": "challenge" }, body: check403 });
     });
     await page.goto(site + "/");

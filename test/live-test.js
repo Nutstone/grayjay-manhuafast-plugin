@@ -24,13 +24,14 @@ const SITE_NAMES = CONFIG.settings.find((s) => s.variable === "site").options;
 
 const requests = []; // every request the plugin made: { host, userAgent }
 
-function curl(method, url, body, headers) {
+function curl(method, url, body, headers, bytes) {
   const args = ["-s", "-L", "--max-time", "30", "-X", method, "-w", "\n__STATUS__%{http_code}"];
   for (const k of Object.keys(headers || {})) args.push("-H", k + ": " + headers[k]);
   if (method === "POST") args.push("--data-binary", body || "");
-  const out = execFileSync("curl", args.concat(url), { maxBuffer: 64 * 1024 * 1024 }).toString("utf8");
+  const out = execFileSync("curl", args.concat(url), { maxBuffer: 64 * 1024 * 1024 });
   const i = out.lastIndexOf("\n__STATUS__");
-  return { code: parseInt(out.substring(i + 11), 10), body: out.substring(0, i) };
+  const content = out.subarray(0, i);
+  return { code: parseInt(out.subarray(i + 11).toString(), 10), body: bytes ? new Uint8Array(content) : content.toString("utf8") };
 }
 
 // The parts of Grayjay's source.js the plugin uses
@@ -39,9 +40,10 @@ const WEBVIEW_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) Appl
 // captchaUserAgent: what Grayjay's bridge reports after a captcha (undefined before one)
 function loadPlugin(settings, captchaUserAgent) {
   const pluginRequest = (method) => (url, ...rest) => {
-    const headers = rest[rest.length - 2] || {};
+    // GET(url, headers, useAuth, useByteResponse) / POST(url, body, headers, useAuth)
+    const headers = (method === "POST" ? rest[1] : rest[0]) || {};
     requests.push({ host: new URL(url).hostname, userAgent: headers["User-Agent"] });
-    return curl(method, url, method === "POST" ? rest[0] : null, headers);
+    return curl(method, url, method === "POST" ? rest[0] : null, headers, method === "GET" && rest[2] === true);
   };
   class ScriptException extends Error {}
   class CaptchaRequiredException extends Error {
@@ -54,6 +56,7 @@ function loadPlugin(settings, captchaUserAgent) {
     domParser: { parseFromString: (html) => new DOMParser().parseFromString(html, "text/html") },
     log: () => {},
     bridge: { captchaUserAgent },
+    utility: { toBase64: (bytes) => Buffer.from(bytes).toString("base64") },
     Type: { Feed: { Mixed: "MIXED" }, Order: { Chronological: "CHRONOLOGICAL" } },
     ScriptException, CaptchaRequiredException,
     PlatformID: class { constructor(platform, value, pluginId) { Object.assign(this, { platform, value, pluginId }); } },
@@ -133,6 +136,21 @@ function testSite(name, index) {
     const query = channel.name.split(/\s+/).slice(0, 3).join(" ");
     const found = src.searchChannels(query).results;
     check(found.some((c) => c.url === mangaUrl), "searchChannels(\"" + query + "\") finds it (" + found.length + " results)");
+    check(found.every((c) => /^https:\/\/.+\.(jpe?g|png|webp)$/i.test(c.thumbnail)), "every search result has a cover");
+
+    // What ManhuaUS needs (its images are behind Cloudflare), tried on this site
+    vm.runInContext("SITES[" + index + "].inlineCovers = true", plugin);
+    const inlined = src.getChannel(mangaUrl).thumbnail;
+    const image = Buffer.from(inlined.split(",")[1] || "", "base64");
+    check(inlined.startsWith("data:image/jpeg;base64,") && image[0] === 0xff && image[1] === 0xd8,
+      "with inlineCovers, the icon is handed over as the image itself (" + Math.round(image.length / 1024) + " KB JPEG)");
+    const withCovers = src.getChannelContents(mangaUrl).results;
+    const carrying = withCovers.filter((c) => c.author.thumbnail === inlined && c.contentThumbnails.sources[0].url === inlined).length;
+    check(carrying === Math.min(10, withCovers.length) && withCovers.slice(10).every((c) => c.author.thumbnail === channel.thumbnail),
+      "the newest " + carrying + " chapters carry it, older ones the plain address (feed is " + Math.round(JSON.stringify(withCovers).length / 1024) + " KB)");
+    plugin.http.GET = () => ({ code: 403, body: "Just a moment..." });
+    check(vm.runInContext("inlineImage('https://example.com/a.jpg')", plugin) === "https://example.com/a.jpg", "a cover that cannot be fetched keeps its plain address");
+    vm.runInContext("SITES[" + index + "].inlineCovers = false", plugin);
   } catch (e) {
     check(false, "threw: " + e.message);
   }

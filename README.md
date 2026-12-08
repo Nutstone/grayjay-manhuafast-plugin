@@ -28,6 +28,14 @@ offline": search for the manga again and re-subscribe.
 Grayjay draws chapters with a "missing plugin" overlay in the feed. That is how it
 shows the one item type that opens a link in its in-app browser; tapping works.
 
+Cloudflare also guards ManhuaUS's images, and Grayjay's image loader cannot pass the
+check. For that site the plugin downloads the cover itself and hands it to Grayjay
+directly, for the manga's icon and its 10 newest chapters. A subscription made from
+the search list gets its icon once the manga's page has been opened.
+
+Grayjay has no "read" marker for chapters: its watched state and the Watched filter
+in Subscriptions apply to videos only.
+
 ## Cloudflare
 
 When a site answers the plugin with a Cloudflare check, Grayjay shows

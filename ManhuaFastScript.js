@@ -9,10 +9,16 @@ const PLATFORM_CLAIMTYPE = 2;
 // Order MUST match the "Site" dropdown in ManhuaFastConfig.json
 // (Grayjay passes a dropdown setting as the option index).
 const SITES = [
-  { name: "ManhuaUS", baseUrl: "https://manhuaus.com", hosts: ["manhuaus.com", "www.manhuaus.com"] },
+  { name: "ManhuaUS", baseUrl: "https://manhuaus.com", hosts: ["manhuaus.com", "www.manhuaus.com"], inlineCovers: true },
   { name: "ManhuaPlus", baseUrl: "https://manhuaplus.com", hosts: ["manhuaplus.com", "www.manhuaplus.com"] },
 ];
 const DEFAULT_SITE = 1;
+
+// inlineCovers: Cloudflare guards the site's images too, and Grayjay's image
+// loader has no clearance, so covers would stay empty. The plugin downloads the
+// cover itself and hands it over inside the address (a data: address).
+// Only the newest chapters of a manga carry it, to keep feeds small.
+const INLINE_COVER_CHAPTERS = 10;
 
 // Gone for good. Still recognised so old subscriptions get a clear message.
 const OFFLINE_HOSTS = ["manhuafast.com", "www.manhuafast.com", "manhuafast.net", "www.manhuafast.net"];
@@ -147,6 +153,28 @@ function imageUrl(img) {
   return "";
 }
 
+// Smallest size the site offers for an image (from its srcset)
+function smallImageUrl(img) {
+  var best = "", bestWidth = Infinity;
+  var srcset = img ? (img.getAttribute("data-srcset") || img.getAttribute("srcset") || "") : "";
+  srcset.split(",").forEach(function (entry) {
+    var m = /^\s*(\S+)\s+(\d+)w\s*$/.exec(entry);
+    if (m && parseInt(m[2]) < bestWidth) { best = m[1]; bestWidth = parseInt(m[2]); }
+  });
+  return best || imageUrl(img);
+}
+
+// The image as a data: address, or its normal address if it cannot be fetched
+function inlineImage(url) {
+  try {
+    var response = url ? http.GET(url, { "User-Agent": userAgent(), "Referer": "https://" + hostOf(url) + "/" }, false, true) : null;
+    if (response && response.code === 200 && response.body) return "data:image/jpeg;base64," + utility.toBase64(response.body);
+  } catch (e) {
+    log("cover " + url + " not inlined: " + (e && e.message ? e.message : e));
+  }
+  return url;
+}
+
 function timestamp(str) {
   var m = REGEX_HUMAN_AGO.exec(str || "");
   if (m) return Math.floor(Date.now() / 1000) - parseInt(m[1]) * SECONDS[m[2]];
@@ -240,6 +268,12 @@ source.searchChannels = function (query) {
   var channels = [];
   var seen = {};
 
+  var covers = {};
+  doc.querySelectorAll(".c-tabs-item__content").forEach(function (row) {
+    var link = row.querySelector(".post-title a");
+    if (link) covers[canonicalUrl(link.getAttribute("href"))] = imageUrl(row.querySelector("img"));
+  });
+
   doc.querySelectorAll(".post-title a").forEach(function (link) {
     var url = canonicalUrl(link.getAttribute("href"));
     if (!REGEX_MANGA_URL.test(url) || seen[url]) return;
@@ -247,7 +281,7 @@ source.searchChannels = function (query) {
     channels.push(new PlatformChannel({
       id: mangaId(url),
       name: text(link),
-      thumbnail: "",
+      thumbnail: covers[url] || "",
       banner: "",
       subscribers: 0,
       description: "",
@@ -268,7 +302,8 @@ source.isChannelUrl = function (url) {
   return REGEX_MANGA_URL.test(asUrl(url));
 };
 
-// Loads a manga page: { url, doc, title, thumb }
+// Loads a manga page: { url, doc, title, thumb, cover }
+// thumb is the cover's address; cover is what Grayjay can actually show.
 function loadManga(url) {
   var mangaUrl = canonicalUrl(asUrl(url));
   if (OFFLINE_HOSTS.indexOf(hostOf(mangaUrl)) >= 0) {
@@ -284,7 +319,10 @@ function loadManga(url) {
   var badge = text(heading.querySelector("span"));
   if (badge && title.indexOf(badge) === 0) title = title.substring(badge.length).trim();
 
-  return { url: mangaUrl, doc: doc, title: title, thumb: imageUrl(first(doc, [".summary_image img", ".tab-summary img"])) };
+  var img = first(doc, [".summary_image img", ".tab-summary img"]);
+  var thumb = imageUrl(img);
+  var inline = SITES.some(function (s) { return s.inlineCovers && s.hosts.indexOf(hostOf(mangaUrl)) >= 0; });
+  return { url: mangaUrl, doc: doc, title: title, thumb: thumb, cover: inline ? inlineImage(smallImageUrl(img)) : thumb };
 }
 
 source.getChannel = function (url) {
@@ -292,7 +330,7 @@ source.getChannel = function (url) {
   return new PlatformChannel({
     id: mangaId(manga.url),
     name: manga.title,
-    thumbnail: manga.thumb,
+    thumbnail: manga.cover,
     banner: "",
     subscribers: 0,
     description: "",
@@ -325,6 +363,7 @@ function chapterRows(manga) {
 source.getChannelContents = function (url) {
   var manga = loadManga(url);
   var author = new PlatformAuthorLink(mangaId(manga.url), manga.title, manga.url, manga.thumb, 0, "");
+  var authorWithCover = new PlatformAuthorLink(mangaId(manga.url), manga.title, manga.url, manga.cover, 0, "");
   var items = [];
 
   chapterRows(manga).forEach(function (row) {
@@ -332,7 +371,9 @@ source.getChannelContents = function (url) {
     var href = link ? link.getAttribute("href") : null;
     if (!href) return;
     var date = row.querySelector(".chapter-release-date i") || row.querySelector("i");
-    items.push(chapterItem(canonicalUrl(href), text(link), timestamp(text(date)), author, manga.thumb));
+    var recent = items.length < INLINE_COVER_CHAPTERS;
+    items.push(chapterItem(canonicalUrl(href), text(link), timestamp(text(date)),
+      recent ? authorWithCover : author, recent ? manga.cover : manga.thumb));
   });
 
   return new ContentPager(items, false, {});

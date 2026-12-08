@@ -1,8 +1,13 @@
 # Grayjay manhua plugin (ManhuaUS / ManhuaPlus)
 
 Follow manhua in [Grayjay](https://grayjay.app): subscribe to a manga and its new
-chapters appear in your Subscriptions feed. Tapping a chapter opens the site's
-chapter page inside Grayjay.
+chapters appear in your Subscriptions feed. Tap a chapter, then **Open chapter in
+browser**: the chapter opens in your phone's browser.
+
+Chapters deliberately do not open inside Grayjay. Its built-in browser cannot be
+filtered by an ad blocker such as AdGuard (Grayjay does not accept the blocker's
+certificate, so only DNS blocking applies there), and these sites are unusable
+without one.
 
 ## Install
 
@@ -25,20 +30,15 @@ always loads from the site it was made on.
 ManhuaFast is offline and was removed. Subscriptions made there show "ManhuaFast is
 offline": search for the manga again and re-subscribe.
 
-Grayjay draws chapters with a "missing plugin" overlay in the feed. That is how it
-shows the one item type that opens a link in its in-app browser; tapping works.
-
 ## Cloudflare
 
 When a site answers the plugin with a Cloudflare check, Grayjay shows
 **"Captcha required"**. Confirm and pass the check once in the window that opens.
 
-If the prompt keeps coming back (the window closes right away), open any chapter of
-that site, pass Cloudflare's check on the page, and try again.
-
 Cloudflare ties its clearance cookie to the browser identity (User-Agent) that passed
-the check. The config sets no captcha User-Agent, so the captcha window and Grayjay's
-in-app browser share one, and the plugin sends that one (`bridge.captchaUserAgent`).
+the check, so the plugin sends the one the captcha window used
+(`bridge.captchaUserAgent`). This check is separate from the one your own browser may
+show when a chapter opens there.
 
 ## Files
 

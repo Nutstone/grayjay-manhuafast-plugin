@@ -45,7 +45,7 @@ function loadPlugin(settings, captchaUserAgent) {
   };
   class ScriptException extends Error {}
   class CaptchaRequiredException extends Error {
-    constructor(url) { super("captcha required: " + url); this.url = url; }
+    constructor(url, body) { super("captcha required: " + url); this.url = url; this.body = body; }
   }
   class Plain { constructor(o) { Object.assign(this, o); } }
   const ctx = {
@@ -72,6 +72,7 @@ function loadPlugin(settings, captchaUserAgent) {
 }
 
 let failures = 0;
+let challengePage = null; // a real Cloudflare check page, when a site served one
 function check(ok, message) {
   console.log((ok ? "    ok   " : "    FAIL ") + message);
   if (!ok) failures++;
@@ -94,11 +95,10 @@ function testSite(name, index) {
     ]) {
       let error = null;
       try { call(); } catch (e) { error = e; }
-      check(error instanceof plugin.CaptchaRequiredException && error.url + "/" === CONFIG.captcha.completionUrl && error.url.startsWith(base + "/"),
+      check(error instanceof plugin.CaptchaRequiredException && error.url === base + "/" && String(error.body).includes(CONFIG.captcha.completionUrl),
         label + " asks Grayjay for a captcha (" + (error && (error.url || error.message)) + ")");
     }
-    const head = curl("GET", CONFIG.captcha.completionUrl.slice(0, -1), null, { "User-Agent": WEBVIEW_UA });
-    check(head.code === 403, "an uncleared visitor does not reach " + CONFIG.captcha.completionUrl + ", so an old cookie cannot close the captcha window");
+    challengePage = probe.body;
     return "blocked (captcha request verified)";
   }
   if (probe.code !== 200) { console.log("    DOWN: HTTP " + probe.code); return "down"; }
@@ -155,6 +155,44 @@ async function testForwarder() {
   await browser.close();
 }
 
+// The page the plugin gives Grayjay's captcha window, run in a real browser
+// against a stand-in site that asks for a check until `cleared` is set.
+async function testCaptchaPage(plugin) {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { return; }
+  console.log("\n=== captcha window" + (challengePage ? " (with the check page ManhuaUS just served)" : " (with a stand-in check page)") + " ===");
+  const site = "https://site.test";
+  const done = CONFIG.captcha.completionUrl;
+  const check403 = challengePage || "<title>Just a moment...</title><script>window._cf_chl_opt = {};</script>";
+  const browser = await chromium.launch();
+
+  for (const startCleared of [false, true]) {
+    let cleared = startCleared, siteRequests = 0;
+    const page = await browser.newPage();
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url === site + "/") return route.fulfill({ contentType: "text/html", body: vm.runInContext("captchaPage()", plugin) });
+      if (url === done) return route.fulfill({ contentType: "text/plain", body: "done" });
+      if (url !== site + "/robots.txt") return route.fulfill({ status: 404, body: "" });
+      siteRequests++;
+      return cleared
+        ? route.fulfill({ contentType: "text/plain", body: "User-agent: *" })
+        : route.fulfill({ status: 403, contentType: "text/html", headers: { "cf-mitigated": "challenge" }, body: check403 });
+    });
+    await page.goto(site + "/");
+    if (!startCleared) {
+      await page.waitForTimeout(1500);
+      check(page.url() === site + "/" && siteRequests === 1, "clearance missing or expired: the window stays open on the check (" + siteRequests + " request to the site)");
+      cleared = true; // the check is passed; Cloudflare then reloads the page it was shown on
+      await page.frames()[1].evaluate(() => location.reload()).catch(() => {});
+    }
+    await page.waitForURL(done, { timeout: 10000 }).catch(() => {});
+    check(page.url() === done, (startCleared ? "clearance still valid" : "check passed") + ": the page requests " + (page.url() === done ? "the completion address, which closes the window" : page.url()));
+    await page.close();
+  }
+  await browser.close();
+}
+
 (async () => {
   const only = (process.argv[2] || "").toLowerCase();
   const summary = {};
@@ -172,15 +210,7 @@ async function testForwarder() {
 
   await testForwarder();
 
-  console.log("\n=== captcha window ===");
-  // Same site software as ManhuaUS, reachable from here: /manga redirects to /manga/
-  const redirect = execFileSync("curl", ["-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "-A", WEBVIEW_UA, "https://manhuaplus.com/manga"]).toString();
-  check(redirect === "301 https://manhuaplus.com/manga/", "a cleared visitor is redirected from /manga to /manga/ (ManhuaPlus: " + redirect + ")");
-  const other = loadPlugin({ site: "1" });
-  other.http.GET = () => ({ code: 403, body: "<title>Just a moment...</title>" });
-  message = "";
-  try { other.source.getHome(); } catch (e) { message = e instanceof other.CaptchaRequiredException ? "captcha" : e.message; }
-  check(/manhuaplus\.com now asks for a Cloudflare check/.test(message), "a check on a site the captcha window is not set up for: \"" + message + "\"");
+  await testCaptchaPage(plugin);
 
   console.log("\n=== User-Agent ===");
   const agents = [...new Set(requests.map((r) => r.userAgent))];

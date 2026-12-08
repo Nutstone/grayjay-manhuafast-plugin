@@ -20,14 +20,9 @@ const OFFLINE_HOSTS = ["manhuafast.com", "www.manhuafast.com", "manhuafast.net",
 // Used until a Cloudflare check has been passed (see userAgent below)
 const FALLBACK_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
-// Where Grayjay's captcha window starts when Cloudflare asks for a check.
-//
-// The window closes as soon as it sees a clearance cookie, and an expired one
-// from an earlier check is still stored, so on its own it would close before
-// the check is even shown. The config therefore also names a page the window
-// must reach first (captcha.completionUrl): this address plus "/". The site
-// redirects there by itself, but only for a visitor Cloudflare has let through.
-const CAPTCHA_URL = "https://manhuaus.com/manga";
+// Must equal captcha.completionUrl in the config: Grayjay's captcha window
+// closes when the page in it requests this address (see captchaPage).
+const CAPTCHA_DONE_URL = "https://nutstone.github.io/grayjay-manhuafast-plugin/captcha-done";
 
 // Home feed pages, tried in order: the front page, then the "latest" archive
 // page that every Madara site has.
@@ -89,12 +84,35 @@ function request(method, url, body, extraHeaders) {
 
   // Grayjay shows its captcha window; once the check is passed there, it
   // attaches the clearance cookie to our requests.
-  if (isCloudflareChallenge(response)) {
-    if (CAPTCHA_URL.indexOf(origin + "/") !== 0) fail(hostOf(url) + " now asks for a Cloudflare check that this plugin is not set up for");
-    throw new CaptchaRequiredException(CAPTCHA_URL);
-  }
+  if (isCloudflareChallenge(response)) throw new CaptchaRequiredException(origin + "/", captchaPage());
 
   fail("HTTP " + method + " " + url + " failed (" + (response ? "HTTP " + response.code : "no response") + ")");
+}
+
+// The page Grayjay's captcha window shows (as if it came from the site).
+//
+// Left alone, that window closes as soon as it sees a clearance cookie, and an
+// expired one from an earlier check is still stored: it would close before the
+// check is shown and hand back the expired cookie. So the window is told to
+// wait for CAPTCHA_DONE_URL, and this page requests it once the site really
+// answers. The site itself, with Cloudflare's check, is shown in a frame.
+function captchaPage() {
+  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>' +
+    '<iframe id="site" src="/robots.txt"></iframe>' +
+    '<script>(' + watchCaptcha + ')("' + CAPTCHA_DONE_URL + '")</' + 'script>';
+}
+
+// Runs inside that page, not in the plugin
+function watchCaptcha(doneUrl) {
+  var frame = document.getElementById("site");
+  frame.onload = function () {
+    // Cloudflare's check page defines this; wait for it to reload the frame
+    try { if (frame.contentWindow._cf_chl_opt) return; } catch (e) { /* frame not readable: ask the site */ }
+    fetch("/robots.txt", { cache: "no-store" }).then(function (response) {
+      if (response.headers.get("cf-mitigated") !== "challenge") location.replace(doneUrl);
+    });
+  };
 }
 
 function fetchDocument(url) {

@@ -43,11 +43,13 @@ How it works:
   Grayjay's in-app browser share one, and the plugin sends that one
   (`bridge.captchaUserAgent`).
 - Grayjay's captcha window closes as soon as it sees a clearance cookie, including an
-  expired one left from an earlier check. So the config also names a page the window
-  must reach (`completionUrl`, `/manga/`), and the window is opened on `/manga`. The
-  site redirects from one to the other, but only for a visitor Cloudflare lets through.
-- That page is ManhuaUS's. If ManhuaPlus ever adds a Cloudflare check, the plugin
-  reports it instead of opening a window that could not finish.
+  expired one left from an earlier check. So the plugin gives the window a small page
+  of its own that shows the site in a frame and, once the site really answers,
+  requests the address the window waits for (`completionUrl`).
+
+An ad blocker that filters Grayjay (AdGuard, for example) can stop Cloudflare's check
+from loading: "Incompatible browser extension or network configuration". Pause it for
+the check, or allow `challenges.cloudflare.com`.
 
 ## Files
 
